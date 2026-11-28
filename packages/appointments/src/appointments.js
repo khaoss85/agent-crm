@@ -928,33 +928,49 @@ export async function seriesScopeRows(appointments, row, scope) {
 }
 
 /**
- * Series scope on a Google-linked series (backlog:573a1e85942f): a series
- * Google knows moves as one Google event — «solo questo» and «questo e i
- * successivi» would move the grid while Google keeps the old rule, so they
- * are refused before any write and only «tutti» stays. The refusal keys on
- * the ACTUAL linkage of the named series — resolved server-side through
- * `calendarSync.readAppointmentDetail`, never from a request `calendar`
- * field the first-party UI never sends — or on an explicitly named
- * `calendar` in the request, which means Google is in play. A local series
- * (no sync link) keeps every scope exactly as before, even when the edge is
- * composed: the edge alone proves nothing about this series. When the link
- * cannot be resolved (no detail reader, or the read fails) the guard stays
- * open like before, never a false 409. Per-occurrence Google exceptions
- * (EXDATE/UNTIL) are item 6acf0a73bfc3: until then the refusal is the
- * fail-closed answer, never a silent divergence.
+ * A linked recurring event belongs to the series head, even when the grid
+ * sends the id of a later occurrence. Resolve the existing sync record before
+ * writes and share the target between the guard and the post-commit push.
  */
-async function googleLinkedSeriesScopeRefused(calendarSync, row, scope, { actor, calendarNamed }) {
-  if (!row?.seriesKey || scope === 'all') return false;
-  if (calendarNamed) return typeof calendarSync?.pushAppointment === 'function';
-  if (typeof calendarSync?.pushAppointment !== 'function') return false;
-  if (typeof calendarSync?.readAppointmentDetail !== 'function') return false;
-  try {
-    const detail = await calendarSync.readAppointmentDetail({ id: row.id, actor });
-    const linked = detail?.sync?.calendarId;
-    return typeof linked === 'string' && linked.trim() !== '';
-  } catch {
-    return false;
+async function seriesCalendarTarget(appointments, calendarSync, row, scope, { actor, calendarId, spaceId }) {
+  if (!row.seriesKey || !calendarSync) return null;
+  const unavailable = () => new AppError(
+    'Sincronizzazione della serie non disponibile: controlla il collegamento a Google Calendar e riprova.',
+    { code: 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE', status: 409 },
+  );
+  if (typeof calendarSync.readAppointmentDetail !== 'function') {
+    if (calendarId !== null || typeof calendarSync.pushAppointment === 'function') throw unavailable();
+    return null;
   }
+  const siblings = await appointments.listWhere({ seriesKey: row.seriesKey });
+  const head = siblings.find((candidate) => candidate && (candidate.occurrenceIndex === 0 || candidate.occurrenceIndex === '0'));
+  if (!head) throw unavailable();
+  let link;
+  try {
+    const detail = await calendarSync.readAppointmentDetail({ id: head.id, actor });
+    link = detail?.sync;
+  } catch (error) {
+    const code = typeof error?.code === 'string' ? error.code : 'APPOINTMENTS_CALENDAR_READ_FAILED';
+    console.error(`[accordo] appointments series calendar detail unreadable: code=${code} spaceId=${spaceId ?? 'none'}`);
+    throw unavailable();
+  }
+  const linked = typeof link?.googleEventId === 'string' && link.googleEventId.trim() !== '';
+  if (!linked) {
+    // Exporting a new recurring event requires recurrence-aware sync.
+    if (calendarId !== null) throw unavailable();
+    return null;
+  }
+  if (scope !== 'all') {
+    throw new AppError(
+      'Su una serie collegata a Google per ora puoi spostare o annullare solo tutta la serie',
+      { code: 'APPOINTMENTS_SERIES_SCOPE_NOT_SYNCED', status: 409, details: { scope } },
+    );
+  }
+  const linkedCalendar = link.calendarId;
+  if (typeof linkedCalendar !== 'string' || linkedCalendar.trim() === ''
+    || (calendarId !== null && calendarId !== linkedCalendar) || link.pending
+    || typeof calendarSync.pushAppointment !== 'function') throw unavailable();
+  return { calendarId: linkedCalendar, sourceKey: head.sourceKey };
 }
 
 /**
@@ -1794,8 +1810,9 @@ export async function advanceAppointment({ appointments, actor, now }, record, t
  * throw past the commit. Without `calendar` the move carries its own
  * convergence (backlog:27923678 pattern, same as the cancel path): the
  * appointment's sync link names the calendar, resolved server-side through
- * `calendarSync.readAppointmentDetail` after the commit. Without a link
- * nothing is pushed.
+ * `calendarSync.readAppointmentDetail`. A series resolves its head before
+ * mutation. A linked series accepts only scope=all and pushes the head
+ * after the commit. A local series does not push.
  */
 export async function rescheduleAppointment(context, request) {
   const names = resolvedNames(context.moduleNames);
@@ -1889,17 +1906,15 @@ export async function rescheduleAppointment(context, request) {
       field: 'scope',
     });
   }
-  // A series linked to Google moves as one event: «solo questo» and «questo
-  // e i successivi» would move the grid while Google keeps the old rule, so
-  // they are refused before any write. «Tutti» stays as it is. The refusal
-  // keys on the series' own sync link (or an explicitly named calendar),
-  // never on the composed edge alone. Per-occurrence Google exceptions
-  // (EXDATE/UNTIL) are item 6acf0a73bfc3, not covered here.
-  if (await googleLinkedSeriesScopeRefused(context?.calendarSync, first, scope, { actor: who, calendarNamed: calendarPush !== null })) {
-    throw new AppError(
-      'Su una serie collegata a Google per ora puoi spostare o annullare solo tutta la serie',
-      { code: 'APPOINTMENTS_SERIES_SCOPE_NOT_SYNCED', status: 409, details: { scope } },
-    );
+  const seriesTarget = await seriesCalendarTarget(appointments, context?.calendarSync, first, scope, {
+    actor: who,
+    calendarId,
+    spaceId: record.spaceId,
+  });
+  if (seriesTarget) {
+    calendarId = seriesTarget.calendarId;
+    calendarPush = context.calendarSync.pushAppointment.bind(context.calendarSync);
+    spaceId = typeof record.spaceId === 'string' && record.spaceId.trim() !== '' ? record.spaceId : undefined;
   }
   const runInTransaction = bookingTransaction(appointments);
   const critical = async () => {
@@ -2024,6 +2039,23 @@ export async function rescheduleAppointment(context, request) {
         position,
       };
     });
+    if (seriesTarget) {
+      // The existing Google push patches the event's times, not its RRULE.
+      // Refuse a new calendar day or a shift that splits the series' wall
+      // time (for example moving through the spring clock change).
+      const nextClock = romeClockOfInstant(startsAt.iso);
+      const needsRuleChange = nextClock === null || plans.some((plan) => {
+        const day = romeDayKeyOfInstant(plan.row.startsAt);
+        return day === null || day !== romeDayKeyOfInstant(plan.nextStartsAt)
+          || nextClock !== romeClockOfInstant(plan.nextStartsAt);
+      });
+      if (needsRuleChange) {
+        throw new AppError(
+          'Per cambiare i giorni o la regola della serie, modifica la ricorrenza su Google Calendar.',
+          { code: 'APPOINTMENTS_SERIES_GOOGLE_MOVE_UNSUPPORTED', status: 409 },
+        );
+      }
+    }
     const envelopeFromMs = Math.min(...plans.map((plan) => plan.nextStartMs));
     const envelopeToMs = Math.max(...plans.map((plan) => plan.nextEndMs));
     const scopeBlocks = await ownerBlocksFor(
@@ -2088,17 +2120,7 @@ export async function rescheduleAppointment(context, request) {
   // the moved row is already committed and the caller would observe a
   // failure for a move that happened — so it is answered as data. Only the
   // provider's code is surfaced, never its text.
-  // A series converges through its head: the head carries the Google RRULE,
-  // so the push names the head's key — never a later occurrence, which would
-  // leave no link on Google and be exported as a new standalone single event
-  // duplicating the series. When the head moved its push carries the new
-  // slot; when it did not move the push is a noop.
-  let pushKey = appointment.sourceKey;
-  if (first.seriesKey) {
-    const siblings = await appointments.listWhere({ seriesKey: first.seriesKey });
-    const head = siblings.find((row) => row && (row.occurrenceIndex === 0 || row.occurrenceIndex === '0')) ?? null;
-    if (head) pushKey = head.sourceKey;
-  }
+  const pushKey = seriesTarget?.sourceKey ?? appointment.sourceKey;
   let push = null;
   let pushError = null;
   if (calendarPush !== null) {
@@ -2110,17 +2132,9 @@ export async function rescheduleAppointment(context, request) {
         : 'APPOINTMENTS_CALENDAR_PUSH_FAILED';
       pushError = Object.freeze({ code });
     }
-  } else if (typeof context?.calendarSync?.readAppointmentDetail === 'function'
+  } else if (!first.seriesKey && typeof context?.calendarSync?.readAppointmentDetail === 'function'
     && typeof context?.calendarSync?.pushAppointment === 'function') {
-    // backlog:573a1e85942f — no calendar named: the appointment's own sync
-    // link names it (backlog:27923678 pattern, same as the cancel path).
-    // Resolved server-side after the commit, never from caller input, so a
-    // forged calendarId cannot steer the push; the grant gate inside the
-    // push still enforces the owning space. A scope=all on a linked series
-    // converges the head — it carries the Google RRULE — while
-    // single/following on a linked series never reach this point (refused
-    // before any write). Without a link nothing is pushed; a push the link
-    // cannot reach rides as data, never a throw past the commit.
+    // The existing single-appointment auto-push uses the row's own link.
     try {
       const calendarSync = context.calendarSync;
       const detail = await calendarSync.readAppointmentDetail({ id: appointment.id, actor: who });
@@ -2176,7 +2190,8 @@ export async function rescheduleAppointment(context, request) {
  * Google event is cancelled through the same push handle with the request's
  * `spaceId` when given. Without a link (a booking made here, never synced)
  * nothing is pushed; a push the link cannot reach rides as data
- * (`pushError`), never a throw past the commit.
+ * (`pushError`), never a throw past the commit. A series resolves its head
+ * before mutation, and scope=all pushes only that head after the commit.
  */
 export async function cancelAppointment(context, request) {
   const names = resolvedNames(context.moduleNames);
@@ -2248,17 +2263,15 @@ export async function cancelAppointment(context, request) {
       field: 'scope',
     });
   }
-  // A series linked to Google cancels as one event: «solo questo» and «questo
-  // e i successivi» would cancel the grid while Google keeps the old rule,
-  // so they are refused before any write. «Tutti» stays as it is. The
-  // refusal keys on the series' own sync link (or an explicitly named
-  // calendar), never on the composed edge alone. Per-occurrence Google
-  // exceptions (EXDATE/UNTIL) are item 6acf0a73bfc3, not covered here.
-  if (await googleLinkedSeriesScopeRefused(context?.calendarSync, first, scope, { actor: who, calendarNamed: calendarPush !== null })) {
-    throw new AppError(
-      'Su una serie collegata a Google per ora puoi spostare o annullare solo tutta la serie',
-      { code: 'APPOINTMENTS_SERIES_SCOPE_NOT_SYNCED', status: 409, details: { scope } },
-    );
+  const seriesTarget = await seriesCalendarTarget(appointments, context?.calendarSync, first, scope, {
+    actor: who,
+    calendarId,
+    spaceId: record.spaceId,
+  });
+  if (seriesTarget) {
+    calendarId = seriesTarget.calendarId;
+    calendarPush = context.calendarSync.pushAppointment.bind(context.calendarSync);
+    spaceId = typeof record.spaceId === 'string' && record.spaceId.trim() !== '' ? record.spaceId : undefined;
   }
   const runInTransaction = bookingTransaction(appointments);
   const advanceOne = async (row) => {
@@ -2335,22 +2348,7 @@ export async function cancelAppointment(context, request) {
       startsAt: entry.row.startsAt,
       cancelled: entry.cancelled,
     })));
-    // The push rides the idempotent path on a replay too: a first attempt
-    // whose push failed converges Google on the retry. A scoped cancellation
-    // converges through the series head alone — it carries the Google RRULE,
-    // so Google sees the series change even when the named row is a later
-    // occurrence. A later occurrence key has no link on Google and would be
-    // exported as a new standalone single event duplicating the series
-    // (backlog:573a1e85942f, review P1 on 30e4fb47): for scope!=single only
-    // the head key is pushed, exactly like the reschedule path. Scope=single
-    // pushes the named row alone.
-    let pushKeys = [appointment.sourceKey];
-    if (scope !== 'single' && appointment.seriesKey) {
-      const siblings = await appointments.listWhere({ seriesKey: appointment.seriesKey });
-      const head = siblings.find((row) => row && (row.occurrenceIndex === 0 || row.occurrenceIndex === '0')) ?? null;
-      pushKeys = [head ? head.sourceKey : appointment.sourceKey];
-    }
-    return { appointment, cancelled, occurrences, pushKeys };
+    return { appointment, cancelled, occurrences };
   };
   // The lookup, the scope read, the terminal pre-check and the advance loop
   // run serialized on the member and inside one storage transaction when the
@@ -2358,7 +2356,7 @@ export async function cancelAppointment(context, request) {
   // or a race between the pre-check and the writes can no longer leave a
   // half-cancelled series behind. The calendar push stays outside: it runs
   // after the commit and answers as data, never as a throw.
-  const { appointment, cancelled, occurrences, pushKeys } = await withMemberBooking(
+  const { appointment, cancelled, occurrences } = await withMemberBooking(
     first.teamMemberId,
     runInTransaction ? () => runInTransaction(critical) : critical,
   );
@@ -2367,20 +2365,15 @@ export async function cancelAppointment(context, request) {
   let push = null;
   let pushError = null;
   if (calendarPush !== null) {
-    for (const key of pushKeys) {
-      try {
-        const answered = await calendarPush(calendarId, key, { spaceId, actor: who });
-        if (push === null) push = answered;
-      } catch (error) {
-        if (pushError === null) {
-          const code = typeof error?.code === 'string' && error.code !== ''
-            ? error.code
-            : 'APPOINTMENTS_CALENDAR_PUSH_FAILED';
-          pushError = Object.freeze({ code });
-        }
-      }
+    try {
+      push = await calendarPush(calendarId, seriesTarget?.sourceKey ?? appointment.sourceKey, { spaceId, actor: who });
+    } catch (error) {
+      const code = typeof error?.code === 'string' && error.code !== ''
+        ? error.code
+        : 'APPOINTMENTS_CALENDAR_PUSH_FAILED';
+      pushError = Object.freeze({ code });
     }
-  } else if (typeof calendarSync?.readAppointmentDetail === 'function'
+  } else if (!first.seriesKey && typeof calendarSync?.readAppointmentDetail === 'function'
     && typeof calendarSync?.pushAppointment === 'function') {
     // backlog:27923678 — no calendar named: the appointment's own sync
     // link names it. Resolved server-side after the commit, never from
@@ -2394,17 +2387,7 @@ export async function cancelAppointment(context, request) {
         const autoSpace = typeof record.spaceId === 'string' && record.spaceId.trim() !== ''
           ? record.spaceId
           : undefined;
-        // A scoped cancellation converges through the series head alone —
-        // it carries the Google RRULE. A later occurrence key has no link
-        // on Google, so for scope!=single only the head key is pushed,
-        // exactly like the reschedule path (backlog:573a1e85942f).
-        let autoPushKey = appointment.sourceKey;
-        if (scope !== 'single' && appointment.seriesKey) {
-          const siblings = await appointments.listWhere({ seriesKey: appointment.seriesKey });
-          const autoHead = siblings.find((row) => row && (row.occurrenceIndex === 0 || row.occurrenceIndex === '0')) ?? null;
-          if (autoHead) autoPushKey = autoHead.sourceKey;
-        }
-        push = await calendarSync.pushAppointment(linked, autoPushKey, { spaceId: autoSpace, actor: who });
+        push = await calendarSync.pushAppointment(linked, appointment.sourceKey, { spaceId: autoSpace, actor: who });
       }
     } catch (error) {
       const code = typeof error?.code === 'string' && error.code !== ''

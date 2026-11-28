@@ -102,6 +102,15 @@ const contextFor = (service) => ({
   followUps: null,
 });
 
+// The real detail edge only finds a link on the row it reads.
+function seriesDetail(service) {
+  return async ({ id }) => ({
+    sync: id === service.rows[0].id
+      ? { calendarId: 'cal-1', googleEventId: 'cal-1:event-series-1' }
+      : null,
+  });
+}
+
 /** Il gate dei permessi per i percorsi di proposta e conferma. */
 const allowGate = () => ({
   async gate() { return { decision: 'allow' }; },
@@ -462,6 +471,7 @@ test('annullo «tutti» con calendario nominato spinge solo la testa, mai l\u201
   const service = fakeAppointments();
   const pushes = [];
   const calendarSync = {
+    readAppointmentDetail: seriesDetail(service),
     async pushAppointment(calendarId, sourceKey) {
       pushes.push([calendarId, sourceKey]);
       return { status: 'ok', sourceKey };
@@ -492,9 +502,7 @@ test('annullo «tutti» senza calendario su serie collegata spinge solo la testa
       pushes.push([calendarId, sourceKey]);
       return { status: 'ok', sourceKey };
     },
-    async readAppointmentDetail() {
-      return { sync: { calendarId: 'cal-1' } };
-    },
+    readAppointmentDetail: seriesDetail(service),
   };
   const context = { ...contextFor(service), calendarSync };
   const booked = await bookAppointment(context, booking({ recurrence: { kind: 'weekly', count: 3 } }));
@@ -657,6 +665,7 @@ test('serie collegata a Google: solo «tutti» si sposta, single e following son
   const service = fakeAppointments();
   const pushes = [];
   const calendarSync = {
+    readAppointmentDetail: seriesDetail(service),
     async pushAppointment(calendarId, sourceKey) {
       pushes.push(sourceKey);
       return { status: 'noop', sourceKey, reason: 'finto' };
@@ -703,8 +712,8 @@ test('serie collegata a Google: solo «tutti» si sposta, single e following son
   // la testa, che porta la RRULE su Google.
   await rescheduleAppointment(context, {
     id: booked.occurrences[0].id,
-    startsAt: '2026-11-18T16:00:00.000Z',
-    endsAt: '2026-11-18T17:00:00.000Z',
+    startsAt: '2026-11-17T17:00:00.000Z',
+    endsAt: '2026-11-17T18:00:00.000Z',
     scope: 'all',
     calendar: { calendarId: 'cal-1' },
     spaceId: 'spazio-1',
@@ -716,6 +725,7 @@ test('serie collegata a Google: single e following non annullano, «tutti» annu
   const service = fakeAppointments();
   const pushes = [];
   const calendarSync = {
+    readAppointmentDetail: seriesDetail(service),
     async pushAppointment(calendarId, sourceKey) {
       pushes.push(sourceKey);
       return { status: 'ok', sourceKey };
@@ -774,7 +784,7 @@ test('serie locale con il bordo composto: single e following passano, decide il 
     },
     // Serie mai sincronizzata: Google non ha niente per lei.
     async readAppointmentDetail() {
-      return {};
+      return { sync: { calendarId: 'cal-1' } };
     },
   };
   const context = { ...contextFor(service), calendarSync };
@@ -800,14 +810,13 @@ test('serie collegata a Google senza «calendar» nella richiesta: single e foll
   const service = fakeAppointments();
   const pushes = [];
   const calendarSync = {
-    async pushAppointment(calendarId, sourceKey) {
+    async pushAppointment(calendarId, sourceKey, { spaceId }) {
+      assert.equal(spaceId, SPACE, 'the UI supplies the space required by a bound calendar');
       pushes.push([calendarId, sourceKey]);
       return { status: 'ok', sourceKey };
     },
     // Serie davvero collegata: il link di sync nomina il calendario.
-    async readAppointmentDetail() {
-      return { sync: { calendarId: 'cal-1' } };
-    },
+    readAppointmentDetail: seriesDetail(service),
   };
   const context = { ...contextFor(service), calendarSync };
   const booked = await bookAppointment(context, booking({ recurrence: { kind: 'weekly', count: 3 } }));
@@ -838,14 +847,28 @@ test('serie collegata a Google senza «calendar» nella richiesta: single e foll
   );
   assert.deepEqual(service.rows.map((row) => row.startsAt), before, 'il rifiuto arriva prima della prima scrittura');
   assert.deepEqual(pushes, [], 'nessuna push su un rifiuto');
+  await assert.rejects(
+    rescheduleAppointment(context, {
+      id: booked.occurrences[1].id,
+      startsAt: '2026-11-25T16:00:00.000Z',
+      endsAt: '2026-11-25T17:00:00.000Z',
+      scope: 'all',
+      spaceId: SPACE,
+    }),
+    (error) => error.code === 'APPOINTMENTS_SERIES_GOOGLE_MOVE_UNSUPPORTED' && error.status === 409,
+  );
+  assert.deepEqual(service.rows.map((row) => row.startsAt), before);
+  assert.deepEqual(pushes, []);
   // «Tutti» senza «calendar» converge Google da solo: la serie si sposta e
   // la push nomina la testa, che porta la RRULE.
-  await rescheduleAppointment(context, {
-    id: booked.occurrences[0].id,
-    startsAt: '2026-11-18T16:00:00.000Z',
-    endsAt: '2026-11-18T17:00:00.000Z',
+  const moved = await rescheduleAppointment(context, {
+    id: booked.occurrences[1].id,
+    startsAt: '2026-11-24T17:00:00.000Z',
+    endsAt: '2026-11-24T18:00:00.000Z',
     scope: 'all',
+    spaceId: SPACE,
   });
+  assert.equal(moved.push?.sourceKey, headKey);
   assert.notDeepEqual(service.rows.map((row) => row.startsAt), before, '«tutti» sposta la serie');
   assert.deepEqual(pushes, [['cal-1', headKey]], '«tutti» spinge la testa sul calendario del link');
 });
@@ -882,9 +905,7 @@ test('annullo senza «calendar»: la serie locale passa, quella collegata rifiut
       return { status: 'ok', sourceKey };
     },
     // Serie davvero collegata: il link di sync nomina il calendario.
-    async readAppointmentDetail() {
-      return { sync: { calendarId: 'cal-1' } };
-    },
+    readAppointmentDetail: seriesDetail(linked),
   };
   const linkedContext = { ...contextFor(linked), calendarSync: linkedSync };
   const bookedLinked = await bookAppointment(linkedContext, booking({ recurrence: { kind: 'weekly', count: 3 } }));
@@ -903,6 +924,23 @@ test('annullo senza «calendar»: la serie locale passa, quella collegata rifiut
   );
   assert.deepEqual(linked.rows.map((row) => row.status), ['booked', 'booked', 'booked']);
   assert.deepEqual(linkedPushes, [], 'nessuna push su un rifiuto');
+});
+
+test('un errore nella lettura del link Google ferma la serie prima di scrivere (backlog:573a1e85942f)', async () => {
+  const service = fakeAppointments();
+  const context = {
+    ...contextFor(service),
+    calendarSync: {
+      async readAppointmentDetail() { throw new AppError('read failed', { code: 'DETAIL_UNAVAILABLE' }); },
+      async pushAppointment() { assert.fail('no push after a failed read'); },
+    },
+  };
+  const booked = await bookAppointment(context, booking({ recurrence: { kind: 'weekly', count: 3 } }));
+  await assert.rejects(
+    cancelAppointment(context, { id: booked.occurrences[1].id, scope: 'all', reason: 'serie finita' }),
+    (error) => error.code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE' && error.status === 409,
+  );
+  assert.deepEqual(service.rows.map((row) => row.status), ['booked', 'booked', 'booked']);
 });
 
 test('la corsa di annullo con scope rilegge la riga bersaglio, non quella nominata (backlog:573a1e85942f)', async () => {

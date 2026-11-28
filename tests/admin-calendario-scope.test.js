@@ -19,6 +19,7 @@ import {
   calendarRefusalText,
   cancelRefusalText,
 } from '../apps/admin/public/admin-calendario.js';
+import { ACTIVE_SPACE_KEY } from '../apps/admin/public/admin-shell.js';
 import { createFakeDocument, createMount } from './helpers/fake-dom.js';
 import { enforceAdminWriteGate } from './helpers/admin-strict-client.js';
 
@@ -67,7 +68,7 @@ const WEEK = () => ({
   }],
 });
 
-function stubClient({ failCancelWith = null, failRescheduleWith = null } = {}) {
+function stubClient({ failCancelWith = null, failRescheduleWith = null, reschedulePushError = null } = {}) {
   const calls = [];
   const week = WEEK();
   const customers = customersOf(CUSTOMERS);
@@ -100,7 +101,7 @@ function stubClient({ failCancelWith = null, failRescheduleWith = null } = {}) {
       }
       if (path === '/api/appointments/reschedule') {
         if (failRescheduleWith !== null) throw failRescheduleWith;
-        return { appointment: { id: body.id, status: 'booked', startsAt: body.startsAt, endsAt: body.endsAt }, moved: true };
+        return { appointment: { id: body.id, status: 'booked', startsAt: body.startsAt, endsAt: body.endsAt }, moved: true, pushError: reschedulePushError };
       }
       throw new Error(`unexpected path ${path}`);
     },
@@ -115,8 +116,14 @@ async function openCalendar(clientOverrides = {}) {
   const doc = createFakeDocument();
   const mount = createMount();
   const client = stubClient(clientOverrides);
+  const values = new Map([[ACTIVE_SPACE_KEY, 'spazio-1']]);
   const view = createCalendarioView({
     searchDelayMs: 0, doc, mount, client, now: () => new Date('2026-11-16T07:00:00Z'),
+    storage: {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: (key) => values.delete(key),
+    },
   });
   await view.render();
   await settle();
@@ -211,8 +218,10 @@ test('573a1e85942f: l’annullo di serie senza scelta manda «solo questo»', as
   assert.equal(cancels[0].body.scope, 'single');
 });
 
-test('573a1e85942f: il modulo Sposta di un’occorrenza chiede lo scope e lo manda', async () => {
-  const { mount, client } = await openCalendar();
+test('573a1e85942f: il modulo Sposta invia scope e spazio e mostra il mancato aggiornamento di Google', async () => {
+  const { mount, client } = await openCalendar({
+    reschedulePushError: { code: 'CALENDAR_GRANT_UNKNOWN' },
+  });
   openEvent(mount, 's1');
   await settle();
   eventPopover(mount).findAll('button').find((node) => node.getAttribute('data-action') === 'event-edit').dispatch('click');
@@ -226,6 +235,10 @@ test('573a1e85942f: il modulo Sposta di un’occorrenza chiede lo scope e lo man
   const moves = client.calls.filter((call) => call.path === '/api/appointments/reschedule');
   assert.equal(moves.length, 1);
   assert.equal(moves[0].body.scope, 'all', 'lo scope scelto viaggia nella richiesta');
+  assert.equal(moves[0].body.spaceId, 'spazio-1', 'il calendario collegato usa lo spazio attivo');
+  const note = eventPopover(mount).findAll('p').find((node) => node.getAttribute('data-role') === 'move-note');
+  assert.match(note?.textContent ?? '', /Serie spostata in Accordo.*Google Calendar/,
+    'un errore Google dopo il commit resta visibile');
 });
 
 test('573a1e85942f: trascinare un’occorrenza chiede lo scope, non muove da solo', async () => {

@@ -1026,6 +1026,12 @@ export function calendarRefusalText(error) {
   }
   // backlog:573a1e85942f — a Google-linked series moves as one event: only
   // «tutti» is accepted, so the grid never diverges from Google.
+  if (code === 'APPOINTMENTS_SERIES_GOOGLE_MOVE_UNSUPPORTED') {
+    return 'Per cambiare i giorni o la regola della serie, modifica la ricorrenza su Google Calendar. La serie è rimasta com’era.';
+  }
+  if (code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE') {
+    return 'Controlla il collegamento a Google Calendar. La serie è rimasta com’era.';
+  }
   if (code === 'APPOINTMENTS_SERIES_SCOPE_NOT_SYNCED') {
     return 'Questa serie è collegata a Google Calendar: da qui si sposta solo «tutti» insieme, così Google resta uguale alla griglia. Scegli «Tutti», oppure sposta l’evento su Google.';
   }
@@ -1062,6 +1068,9 @@ export function cancelRefusalText(error) {
     return 'Il motivo è troppo lungo o contiene caratteri non validi: accorcialo e riprova.';
   }
   // backlog:573a1e85942f — the cancel twin of the move sentence above.
+  if (code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE') {
+    return 'Controlla il collegamento a Google Calendar. La serie è rimasta com’era.';
+  }
   if (code === 'APPOINTMENTS_SERIES_SCOPE_NOT_SYNCED') {
     return 'Questa serie è collegata a Google Calendar: da qui si annulla solo «tutti» insieme, così Google resta uguale alla griglia. Scegli «Tutti», oppure annulla l’evento su Google.';
   }
@@ -3662,7 +3671,11 @@ export function createCalendarioView(deps) {
         ? { id: row.id, startsAt, endsAt }
         : { sourceKey: row.sourceKey, startsAt, endsAt };
       // backlog:573a1e85942f — the scope rides only for a series occurrence.
-      if (scope !== null) body.scope = scope;
+      if (scope !== null) {
+        body.scope = scope;
+        const spaceId = readSpace();
+        if (spaceId !== '') body.spaceId = spaceId;
+      }
       const answer = await client.request('/api/appointments/reschedule', { method: 'POST', body });
       const moved = answer?.appointment ?? null;
       if (moved && typeof moved === 'object') {
@@ -3682,6 +3695,9 @@ export function createCalendarioView(deps) {
       outcome = isStretch
         ? { text: `Allungato a ${date}${romeTime(row.startsAt) ?? ''}–${romeTime(row.endsAt) ?? ''}.`, error: false }
         : { text: `Spostato a ${date}${romeTime(row.startsAt) ?? ''}–${romeTime(row.endsAt) ?? ''}.`, error: false };
+      if (scope !== null && (answer?.pushError != null || answer?.push?.status === 'conflict')) {
+        outcome = { text: 'Serie spostata in Accordo. Controlla lo spostamento su Google Calendar.', error: true };
+      }
       ok = true;
     } catch (error) {
       if (error?.code === 'BO_CRM_PENDING') {
@@ -4476,7 +4492,7 @@ export function createCalendarioView(deps) {
         : { sourceKey: row.sourceKey, reason, spaceId };
       if (scope !== null) body.scope = scope;
       const answer = await client.request('/api/appointments/cancel', { method: 'POST', body });
-      pushFailed = answer?.pushError != null;
+      pushFailed = answer?.pushError != null || answer?.push?.status === 'conflict';
       // backlog:27923678 — Google is named only on the real outcome: the
       // answer carried a push. A push: null (no sync link) stays silent.
       pushedToGoogle = !pushFailed && answer?.push != null;
@@ -4516,10 +4532,12 @@ export function createCalendarioView(deps) {
       // series cancel names the part that went, like the question did.
       if (typeof deps.toast === 'function') {
         deps.toast(
-          scope !== null && scope !== 'single'
-            ? 'Serie annullata: la settimana si rilegge.'
-            : pushFailed
-              ? 'Appuntamento annullato in Accordo, ma su Google Calendar va tolto a mano.'
+          pushFailed
+            ? (scope === 'all'
+              ? 'Serie annullata in Accordo. Controlla l’annullamento su Google Calendar.'
+              : 'Appuntamento annullato in Accordo, ma su Google Calendar va tolto a mano.')
+            : scope !== null && scope !== 'single'
+              ? 'Serie annullata: la settimana si rilegge.'
               : pushedToGoogle && originOf(row) === 'google'
                 ? 'Appuntamento annullato qui e su Google Calendar.'
                 : 'Appuntamento annullato.',
