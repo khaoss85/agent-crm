@@ -88,8 +88,14 @@ test('a manifest-selected record migrates and runs on PostgreSQL', { timeout: 12
   assert.equal((await widgets.listWhere({ flag: true })).length, 1);
   const updated = await widgets.update(widget.id, { flag: false });
   assert.equal(updated.flag, false);
-  const applied = await widgets.applyManaged(widget.id, { status: 'done' });
+  const applied = await widgets.applyManaged(widget.id, { status: 'done' }, { ifMatches: { status: null } });
   assert.equal(applied.status, 'done');
+  const auditFilter = { entityType: 'port-pg-widget', entityId: widget.id };
+  const beforeStaleWrite = await app.audit.list(auditFilter);
+  const stale = await widgets.applyManaged(widget.id, { status: 'new' }, { ifMatches: { status: null } });
+  assert.equal(stale, null);
+  assert.equal((await widgets.get(widget.id)).status, 'done');
+  assert.deepEqual(await app.audit.list(auditFilter), beforeStaleWrite);
 
   const trails = await app.audit.list({ entityType: 'canonical-link', entityId: created.id });
   assert.ok(trails.some((entry) => entry.action === 'canonical-link.created'), 'audit trail on PostgreSQL');
