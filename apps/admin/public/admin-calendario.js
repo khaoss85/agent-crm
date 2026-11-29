@@ -654,6 +654,11 @@ function slotPickStyle(start, end) {
   return `grid-row: ${row} / span ${span}; grid-column: 1 / -1`;
 }
 
+/** @param {number} start @param {number} end */
+function slotPickOverlapsGrid(start, end) {
+  return start < GRID_END_MINUTES && end > GRID_START_MINUTES;
+}
+
 /**
  * Whether a proposed slot paints inside the 09:00–18:00 grid body: only a
  * slot starting inside the painted hours lands on its own rows. Anything
@@ -2747,7 +2752,8 @@ export function createCalendarioView(deps) {
     const size = typeof pop.getBoundingClientRect === 'function' ? pop.getBoundingClientRect() : null;
     const width = Number(size?.width) || 340;
     const height = Number(size?.height) || 420;
-    const pick = main.querySelector?.('[data-role="slot-pick"]');
+    const draft = main.querySelector?.('[data-role="slot-pick"]');
+    const pick = draft?.getAttribute('hidden') === null ? draft : null;
     if (!pick && (viewportWidth <= 0 || viewportHeight <= 0)) return;
     // backlog:3582d91635cb: the form never leaves the screen — beside the
     // picked slot, or at the top right of the grid, then clamped to the
@@ -3804,13 +3810,14 @@ export function createCalendarioView(deps) {
       // 30 minutes. Releasing opens the Nuovo appuntamento form beside the
       // chosen block, already filled with day, start and end.
       if (state.selection && state.selection.key === key) {
+        const { start, end } = state.selection;
         col.appendChild(el(doc, 'div', {
           className: 'cal-pick',
           attrs: {
             'data-role': 'slot-pick',
-            style: slotPickStyle(state.selection.start, state.selection.end),
+            ...(slotPickOverlapsGrid(start, end) ? { style: slotPickStyle(start, end) } : { hidden: '' }),
           },
-          text: `${minutesLabel(state.selection.start)}–${minutesLabel(state.selection.end)}`,
+          text: `${minutesLabel(start)}–${minutesLabel(end)}`,
         }));
       }
       bindSlotDrag(col, key);
@@ -6014,7 +6021,13 @@ export function createCalendarioView(deps) {
       state.selection = { ...state.selection, start, end };
       const pick = mount.querySelector?.('[data-role="slot-pick"]');
       if (pick) {
-        pick.setAttribute('style', slotPickStyle(start, end));
+        if (slotPickOverlapsGrid(start, end)) {
+          pick.setAttribute('style', slotPickStyle(start, end));
+          pick.removeAttribute('hidden');
+        } else {
+          pick.removeAttribute('style');
+          pick.setAttribute('hidden', '');
+        }
         pick.textContent = `${minutesLabel(start)}–${minutesLabel(end)}`;
       }
     };
