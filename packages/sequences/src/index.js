@@ -115,6 +115,7 @@ function assertSameStep(stored, checked) {
  *   queueTemplate?: (params: any) => Promise<any>,
  *   replyWindows?: Record<string, any>,
  *   personalize?: ((input: any) => Promise<string[]> | string[]) | null,
+ *   readTemplateBody?: import('./sequences.js').ReadTemplateBody | null,
  * }} [options]
  *   `spacePermissions` is the composed space-permissions package definition;
  *   the gate is opened from its own created capability, so name resolution
@@ -127,14 +128,18 @@ function assertSameStep(stored, checked) {
  *   raw-recipient match.
  *   `personalize` optionally rewrites the substituted variables (the AI
  *   seam); without it the deterministic substitution stands.
+ *   `readTemplateBody` reads the body from the host's local template catalog.
  */
 export function createSequencesPackage(options = {}) {
-  const { queueTemplate = null, replyWindows = {}, personalize = null } = options;
+  const { queueTemplate = null, replyWindows = {}, personalize = null, readTemplateBody = null } = options;
   if (queueTemplate !== null && typeof queueTemplate !== 'function') {
     throw new ValidationError('sequences queueTemplate must be a function', { field: 'queueTemplate' });
   }
   if (personalize !== null && personalize !== undefined && typeof personalize !== 'function') {
     throw new ValidationError('sequences personalize must be a function', { field: 'personalize' });
+  }
+  if (readTemplateBody !== null && typeof readTemplateBody !== 'function') {
+    throw new ValidationError('sequences readTemplateBody must be a function', { field: 'readTemplateBody' });
   }
   const gateOffered = Array.isArray(options.spacePermissions?.capabilities)
     ? options.spacePermissions.capabilities.find((entry) => entry?.name === 'space-permission-gate' && entry?.version === 1) ?? null
@@ -559,6 +564,7 @@ export function createSequencesPackage(options = {}) {
               now: () => nowIso(),
               actor,
               personalize,
+              readTemplateBody,
             });
           };
         },

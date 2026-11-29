@@ -344,20 +344,44 @@ export function sameSequenceStepContent(stored, checked) {
     && stored.templateVars === checked.templateVars;
 }
 
+/** @typedef {(key: {spaceId: string, connectionKey: string, channel: string, name: string, language: string}) => string | null} ReadTemplateBody */
+
 /**
  * The planned messages of one enrollment for the approval proposal
- * (backlog:d1f18fcedd12): every step rendered with the person's slot data,
- * deterministic — the `personalize` hook may still rewrite at send time, so
- * the proposal is what is planned, not a promise of the final text. One
- * bounded line per step, so the human approving sees every planned message.
+ * (backlog:d1f18fcedd12). The catalog supplies the fixed body, and positional
+ * placeholders receive the same base variables as the send path. The
+ * `personalize` hook may still rewrite those variables at send time.
+ * @param {any[]} orderedSteps
+ * @param {any} enrollment
+ * @param {number} [maxChars]
+ * @param {ReadTemplateBody | null} [readTemplateBody]
  */
-export function plannedMessagesPreview(orderedSteps, enrollment, maxChars = 280) {
+export function plannedMessagesPreview(orderedSteps, enrollment, maxChars = 280, readTemplateBody = null) {
   const steps = Array.isArray(orderedSteps) ? orderedSteps : [];
   return steps
     .filter((entry) => entry && Number.isInteger(entry.stepOrder))
     .sort((a, b) => a.stepOrder - b.stepOrder)
     .map((entry) => {
-      const line = personalizeVars(entry.templateVars, enrollment).join(' ').replace(/\s+/g, ' ').trim();
+      const body = readTemplateBody?.({
+        spaceId: enrollment.spaceId,
+        connectionKey: enrollment.connectionKey,
+        channel: entry.channel,
+        name: entry.templateName,
+        language: entry.templateLanguage,
+      });
+      const variables = personalizeVars(entry.templateVars, enrollment);
+      let missingVariable = false;
+      const rendered = typeof body === 'string' ? body.replace(/\{\{\s*(\d+)\s*\}\}/g, (slot, position) => {
+        const value = variables[Number(position) - 1];
+        if (typeof value === 'string') return value;
+        missingVariable = true;
+        return slot;
+      }).replace(/\s+/g, ' ').trim() : '';
+      let line = rendered && !missingVariable ? rendered
+        : `${entry.templateName} (${entry.templateLanguage}): anteprima non disponibile`;
+      if ((!rendered || missingVariable) && variables.length > 0) {
+        line += ` · parametri: ${JSON.stringify(variables)}`;
+      }
       const shown = line.length > maxChars ? `${line.slice(0, maxChars)}…` : line;
       return `${entry.stepOrder + 1}. ${shown}`;
     });
@@ -367,14 +391,19 @@ export function plannedMessagesPreview(orderedSteps, enrollment, maxChars = 280)
  * The approval proposal summary for one enrollment's due step
  * (backlog:d1f18fcedd12): the step waiting for a human ok, then every
  * planned message of that person — before any send starts, the proposal
- * shows what each person would receive.
+ * shows the planned message bodies available in the template catalog.
+ * @param {any} enrollment
+ * @param {any} step
+ * @param {any[]} orderedSteps
+ * @param {string} [capNote]
+ * @param {ReadTemplateBody | null} [readTemplateBody]
  */
-export function proposalSummary(enrollment, step, orderedSteps, capNote = '') {
+export function proposalSummary(enrollment, step, orderedSteps, capNote = '', readTemplateBody = null) {
   const label = enrollment?.subjectLabel || enrollment?.subjectId || '?';
   const lines = [
     `Sequence step ${step.stepOrder + 1} for ${label} waits for send approval${capNote}.`,
     `Planned messages for ${label}:`,
-    ...plannedMessagesPreview(orderedSteps, enrollment),
+    ...plannedMessagesPreview(orderedSteps, enrollment, 280, readTemplateBody),
   ];
   return lines.join('\n');
 }
@@ -582,7 +611,7 @@ function addDaysMs(baseMs, days) {
  * recorded and the sweep stays green for every other due step.
  */
 export async function advanceSequences({
-  modules, queueTemplate, permissionGate, replyWindows, now, actor, personalize,
+  modules, queueTemplate, permissionGate, replyWindows, now, actor, personalize, readTemplateBody = null,
 }) {
   const timer = requireSequenceActor(actor ?? SEQUENCE_TIMER_ACTOR, 'Advancing sequences');
   if (typeof queueTemplate !== 'function') {
@@ -1171,6 +1200,7 @@ export async function advanceSequences({
             continue;
           }
           if (decided !== 'approved') {
+            const preview = proposalSummary(current, step, ordered, capNote, readTemplateBody);
             let proposed = null;
             let queueAllowedRacing = false;
             try {
@@ -1179,7 +1209,7 @@ export async function advanceSequences({
                 permission: SEQUENCE_SEND_PERMISSION,
                 actionKind: 'sequence-step-send',
                 actionKey: messageKey,
-                summary: proposalSummary(current, step, ordered, capNote),
+                summary: preview,
                 actor: timer,
               });
             } catch (error) {

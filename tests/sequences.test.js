@@ -1736,24 +1736,41 @@ test('due append concorrenti allo stesso ordine: il secondo fallisce o rigioca',
   }
 });
 
-test('la proposta mostra per ogni persona tutti i messaggi previsti (backlog:d1f18fcedd12)', async (t) => {
+test('la proposta compone i corpi dei modelli per ogni persona prima dell’approvazione', async (t) => {
   const composed = compose();
   t.after(() => composed.database.close());
   const connectionKey = await activeConnection(composed);
   // No override: send-without-approval defaults to off — nothing may send.
-  const ops = sequenceOps(composed, connectionKey);
-  await createActiveSequence(ops, 'seq:preview');
+  const bodies = new Map([
+    ['presti_seq', 'Ciao {{1}}, ti ricordo la lezione alle {{2}}.'],
+    ['presti_followup', 'Ultimo posto libero, {{1}}. Rispondi pure qui.'],
+  ]);
+  const ops = sequenceOps(composed, connectionKey, {
+    readTemplateBody: ({ spaceId, connectionKey: key, channel, name, language }) => {
+      assert.deepEqual([spaceId, key, channel, language], [SPACE, connectionKey, 'whatsapp', 'it']);
+      return bodies.get(name) ?? null;
+    },
+  });
+  await ops.createSequence({
+    spaceId: SPACE, sourceKey: 'seq:preview', name: 'Lezione di prova', actor: USER,
+    steps: [
+      { ...STEPS[0], templateVars: ['{{name}}', '{{hour}}'] },
+      { ...STEPS[1], templateName: 'presti_followup', templateVars: ['{{name}}'] },
+      { ...STEPS[1], dayOffset: 2, templateName: 'presti_unknown', templateVars: ['{{hour}}'] },
+    ],
+  });
+  await ops.activateSequence({ spaceId: SPACE, sourceKey: 'seq:preview', actor: USER });
   await enroll(ops, connectionKey, 'seq:preview', 'c-guido', TO, { name: 'Guido', hour: '17:00' });
   await enroll(ops, connectionKey, 'seq:preview', 'c-maria', TO_2, { name: 'Maria', hour: '18:00' });
 
-  const gated = await advance(composed, connectionKey, T0);
+  const proposals = composed.modules.get('space-ai-proposal').service;
+  const gated = await ops.advanceSequences({ actor: SYSTEM });
   assert.equal(gated.advanced, 0);
   assert.equal(gated.waitingApproval, 2);
   assert.equal(composed.api.state.sendCalls, 0);
 
   // One proposal per person, and each proposal shows every planned message
   // of that person — before any send starts.
-  const proposals = composed.modules.get('space-ai-proposal').service;
   const recorded = await proposals.listWhere({ spaceId: SPACE });
   assert.equal(recorded.length, 2);
   const byAction = new Map(recorded.map((row) => [row.actionKey, row]));
@@ -1763,12 +1780,31 @@ test('la proposta mostra per ogni persona tutti i messaggi previsti (backlog:d1f
   const maria = [...byAction.values()].find((row) => String(row.summary).includes('Maria'));
   assert.ok(guido, 'una proposta per Guido');
   assert.ok(maria, 'una proposta per Maria');
-  assert.match(String(guido.summary), /Ciao Guido/, 'il primo messaggio previsto di Guido');
-  assert.match(String(guido.summary), /ultimo posto/, 'il secondo messaggio previsto di Guido');
-  assert.match(String(maria.summary), /Ciao Maria/, 'il primo messaggio previsto di Maria');
-  assert.match(String(maria.summary), /ultimo posto/, 'il secondo messaggio previsto di Maria');
+  assert.match(String(guido.summary), /1\. Ciao Guido, ti ricordo la lezione alle 17:00\./);
+  assert.match(String(guido.summary), /2\. Ultimo posto libero, Guido\. Rispondi pure qui\./);
+  assert.match(String(maria.summary), /1\. Ciao Maria, ti ricordo la lezione alle 18:00\./);
+  assert.match(String(maria.summary), /2\. Ultimo posto libero, Maria\. Rispondi pure qui\./);
+  assert.match(String(maria.summary), /3\. presti_unknown \(it\): anteprima non disponibile · parametri: \["18:00"\]/);
   assert.ok(!String(guido.summary).includes('Maria'), 'la proposta di Guido non mostra Maria');
   assert.ok(!String(maria.summary).includes('Guido'), 'la proposta di Maria non mostra Guido');
+});
+
+test('se la lettura del catalogo fallisce lo sweep non propone e non invia', async (t) => {
+  const composed = compose();
+  t.after(() => composed.database.close());
+  const connectionKey = await activeConnection(composed);
+  const ops = sequenceOps(composed, connectionKey, {
+    readTemplateBody: () => { throw Object.assign(new Error('catalog unavailable'), { code: 'TEMPLATE_CATALOG_UNAVAILABLE' }); },
+  });
+  await createActiveSequence(ops, 'seq:catalog-error');
+  await enroll(ops, connectionKey, 'seq:catalog-error', 'c-guido', TO, { name: 'Guido', hour: '17:00' });
+
+  const swept = await ops.advanceSequences({ actor: SYSTEM });
+  assert.equal(swept.advanced, 0);
+  assert.equal(swept.waitingApproval, 0);
+  assert.deepEqual(swept.sweepErrors.map((error) => error.code), ['TEMPLATE_CATALOG_UNAVAILABLE']);
+  assert.deepEqual(await composed.modules.get('space-ai-proposal').service.listWhere({ spaceId: SPACE }), []);
+  assert.equal(composed.api.state.sendCalls, 0);
 });
 
 test('un messaggio corretto esce corretto e solo per quel destinatario (backlog:d1f18fcedd12)', async (t) => {
