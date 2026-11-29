@@ -1112,11 +1112,10 @@ test('the channel filter narrows the timeline to one channel', async () => {
   assert.ok(!text.includes('vorrei prenotare una prova'), 'the WhatsApp passage is filtered out');
 });
 
-test('a hub the server does not compose names the missing customer, never a retry', async () => {
+test('a hub the server does not compose renders an honest error, never blank', async () => {
   const mount = await renderCard(stubClient({ failHub: true }));
-  assert.ok(mount.textContent.includes('Cliente non trovato'));
-  assert.ok(mount.textContent.includes('Questo cliente non esiste più'));
-  assert.ok(!mount.textContent.includes('Riprova'), 'a 404 never invites a retry that cannot succeed');
+  assert.ok(mount.textContent.includes('Scheda non disponibile'));
+  assert.ok(mount.findAll('button').some((node) => node.getAttribute('data-action') === 'scheda-retry'));
 });
 
 test('voce 908f2eb9bbfb: with the profile in error the scheda keeps name, timeline and other sections, with the error on every profile section', async () => {

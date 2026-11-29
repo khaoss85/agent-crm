@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { apiFailure } from '../apps/admin/public/admin-core.js';
+import { NotFoundError } from '../packages/core/index.js';
 import { createCustomerCardView } from '../apps/admin/public/admin-customer-card.js';
 import { runChromium, runnableChromium } from '../scripts/bo-shots.js';
 import { createFakeDocument, createMount } from './helpers/fake-dom.js';
@@ -76,7 +78,7 @@ const flush = async (rounds = 8) => {
   for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setImmediate(resolve));
 };
 
-async function open(client, extra = {}) {
+async function open(client, { id = CARD.subject.id, ...extra } = {}) {
   const doc = createFakeDocument();
   const mount = createMount();
   const navigated = [];
@@ -84,7 +86,7 @@ async function open(client, extra = {}) {
     doc, mount, client, spaceId: 'presti', toast: () => {},
     navigate: (hash) => { navigated.push(hash); }, ...extra,
   });
-  await view.renderCard('contact', 'c1');
+  await view.renderCard('contact', id);
   await flush();
   return { mount, view, navigated };
 }
@@ -93,18 +95,47 @@ const noteField = (mount) => mount.findAll('textarea').find((node) => node.getAt
 const byAction = (mount, action) => mount.findAll('button').find((node) => node.getAttribute('data-action') === action);
 const key = (name, extra = {}) => ({ key: name, preventDefault() { this.prevented = true; }, ...extra });
 
+const missingId = '00000000-0000-4000-8000-000000000000';
+const notFoundResponse = (entity, id) => {
+  const { status, code, message, details } = new NotFoundError(entity, id);
+  return apiFailure(status, { error: { code, message, details } });
+};
+
 test('06457e5c9717: id inesistente legge «Cliente non trovato» con ritorno a Clienti', async () => {
-  const gone = Object.assign(new Error('Not Found'), { status: 404, code: 'NOT_FOUND' });
-  const { mount, navigated } = await open(fakeClient({ cardError: gone }));
+  const gone = notFoundResponse('contact', missingId);
+  const profile = { ...PROFILE, subject: { resource: 'contact', id: missingId }, identity: {} };
+  const { mount, navigated } = await open(fakeClient({ cardError: gone, profile }), { id: missingId });
   const text = mount.textContent;
-  assert.ok(text.includes('Cliente non trovato'), 'the 404 panel names the missing customer');
-  assert.ok(text.includes('Questo cliente non esiste più'), 'a 404 is not a temporary error');
-  assert.ok(!text.includes('Riprova'), 'a 404 never invites a retry that cannot succeed');
-  assert.equal(byAction(mount, 'scheda-retry'), undefined, 'no retry button on a 404');
+  assert.ok(text.includes('Cliente non trovato'), 'the record 404 names the missing customer');
+  assert.ok(text.includes('Questo cliente non esiste più'), 'the missing record is explained');
+  assert.ok(!text.includes('Riprova'), 'the record 404 does not invite a retry');
+  assert.equal(byAction(mount, 'scheda-retry'), undefined);
   const back = byAction(mount, 'back-to-clienti');
   assert.ok(back, 'the panel offers the way back to Clienti');
   back.dispatch('click');
-  assert.deepEqual(navigated, ['#/customer-data'], 'the way back returns to Clienti');
+  assert.deepEqual(navigated, ['#/customer-data']);
+});
+
+test('06457e5c9717: hub non composto o 404 generico offre Riprova', async () => {
+  const errors = [
+    notFoundResponse('Operation', 'customer card'),
+    apiFailure(404, { error: { code: 'NOT_FOUND', message: 'Route not found' } }),
+    notFoundResponse('contact', missingId),
+  ];
+  for (const cardError of errors) {
+    const { mount } = await open(fakeClient({ cardError }));
+    assert.ok(mount.textContent.includes('Scheda non disponibile'), cardError.message);
+    assert.ok(!mount.textContent.includes('Cliente non trovato'), cardError.message);
+    assert.ok(byAction(mount, 'scheda-retry'), cardError.message);
+  }
+});
+
+test('06457e5c9717: cliente già cancellato mostra il ritorno a Clienti', async () => {
+  const erased = apiFailure(404, { error: { code: 'CUSTOMER_ERASED', message: 'cliente non trovato' } });
+  const { mount } = await open(fakeClient({ cardError: erased }), { id: missingId });
+  assert.ok(mount.textContent.includes('Cliente non trovato'));
+  assert.ok(byAction(mount, 'back-to-clienti'));
+  assert.equal(byAction(mount, 'scheda-retry'), undefined);
 });
 
 test('06457e5c9717: errore vero resta «Scheda non disponibile» con Riprova', async () => {

@@ -7107,25 +7107,25 @@ export function createCustomerCardView(deps) {
     if (loaded.cardError) {
       emitTitle(null);
       const panel = el('div', 'bo-scheda-error');
-      // backlog:06457e5c9717: a 404 is not a temporary error — the customer
-      // is gone, so the panel names it and offers the way back to Clienti,
-      // never a retry that cannot succeed. The read still logs through
-      // humanReadError, like every other failure.
-      const goneText = humanReadError(loaded.cardError, {
+      // backlog:06457e5c9717: Customer Hub uses NOT_FOUND for the subject and
+      // the missing operation. Only a 404 naming this record (or confirming
+      // its erasure) warrants sending the operator back to Clienti.
+      const error = loaded.cardError;
+      const customerMissing = error.status === 404 && (error.code === 'CUSTOMER_ERASED'
+        || (error.code === 'NOT_FOUND' && error.details?.entity === resource && error.details?.id === id));
+      const message = humanReadError(error, {
         failed: 'La scheda non si è potuta leggere. Riprova più tardi.',
-        notComposed: 'Questo cliente non esiste più.',
+        notComposed: customerMissing ? 'Questo cliente non esiste più.' : null,
       });
-      if (isNotComposedFailure(loaded.cardError)) {
-        panel.appendChild(el('h3', undefined, 'Cliente non trovato'));
-        panel.appendChild(el('p', 'bo-muted', goneText));
+      panel.appendChild(el('h3', undefined, customerMissing ? 'Cliente non trovato' : 'Scheda non disponibile'));
+      panel.appendChild(el('p', 'bo-muted', message));
+      if (customerMissing) {
         const back = el('button', 'bo-scheda-back', '← Torna a Clienti');
         back.setAttribute('type', 'button');
         back.setAttribute('data-action', 'back-to-clienti');
         back.addEventListener('click', () => navigate('#/customer-data'));
         panel.appendChild(back);
       } else {
-        panel.appendChild(el('h3', undefined, 'Scheda non disponibile'));
-        panel.appendChild(el('p', 'bo-muted', goneText));
         // backlog:3a9bee845cc4: a rate limit failing the card read also leaves
         // a way back — the same re-read the failed sections offer.
         panel.appendChild(schedaRetryButton());
