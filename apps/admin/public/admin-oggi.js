@@ -33,7 +33,8 @@
 
 import { CONNECTOR_CATALOG, matchAdapters } from './admin-connectors.js';
 import { customerInitials, isStaleRead } from './admin-core.js';
-import { NINE_CHANNEL_IDS, channelConnectRoute, channelConnectionCount, channelState, mergeProfileConnections } from './admin-channels-count.js';
+import { NINE_CHANNEL_IDS, channelConnectRoute, channelConnectionCount, channelState, countedChannel, mergeProfileConnections } from './admin-channels-count.js';
+import { syncChannelCount, syncChannelTable, withProfileConnections } from './admin-sync.js';
 import { bindAdminMutations } from './admin-submission.js';
 import { isNotificationMessage, memberText, nameFromProfile, plural, readableName } from './admin-labels.js';
 import { labelFromEmail, reviveCorrespondents, senderAddress, teamCorrespondents, teamWroteTo } from './admin-sender-kind.js';
@@ -1818,12 +1819,15 @@ export function countConnectedNine(connections = [], profile = null) {
  */
 export function missingLeadChannels(connections = [], profile = null, adapters = null) {
   const rows = Array.isArray(connections) ? connections : [];
+  // The shared counted id (admin-channels-count.js), like the strip count
+  // and Stato sync: a row stored under an adapter spelling (gmail,
+  // google-calendar, messenger) votes for its channel, never as missing.
   const active = new Set(
-    rows
-      .filter((row) => row != null && row.status === 'active' && typeof row.channel === 'string')
-      .map((row) => row.channel),
+    mergeProfileConnections(rows, profile)
+      .filter((row) => row != null && row.status === 'active')
+      .map((row) => countedChannel(row.channel))
+      .filter((channel) => channel !== ''),
   );
-  for (const channel of googleNineChannels(profile)) active.add(channel);
   const guided = CONNECTOR_CATALOG.map((entry) => entry?.channel);
   return CONNECTOR_CATALOG
     .filter((entry) => entry != null && !active.has(entry.channel))
@@ -2117,6 +2121,8 @@ export async function loadOggiData(client, now = new Date(), { onEssentials = nu
     // schema is «not yet», never «not active» and never «done for today».
     schemaUnknown: false,
     channelsPartial: false,
+    channelActivity: undefined,
+    channelActivityPending: false,
     // Backlog 0c0186a242af: without a readable space (no space id, or the
     // scoped read refused) Oggi does not know whether the channels are
     // active — unknown, never «not active». The render keeps the honest
@@ -2362,6 +2368,7 @@ export async function loadOggiData(client, now = new Date(), { onEssentials = nu
   outcome.next = upcomingAppointment(outcome.appointments, now);
   // The essentials are in (agenda, Da rispondere, advisor, channels): the
   // day can paint now; the names and the call recap fill in after.
+  outcome.channelActivityPending = domains.channels != null && space !== null;
   if (typeof onEssentials === 'function') {
     try {
       onEssentials({ ...outcome, pending: true });
@@ -2414,6 +2421,20 @@ export async function loadOggiData(client, now = new Date(), { onEssentials = nu
     }
     if (namesIn === true) namesPublished = true;
   };
+  // The activity endpoint sees the same channel projection as Stato sync.
+  // Keep the scoped records read for inbox classification and let the
+  // activity strip arrive independently of the first paint.
+  const activityLanded = domains.channels == null || space === null ? skip
+    : reads.request(`/api/connectors/activity?spaceId=${encodeURIComponent(space)}&feedLimit=1`)
+      .then((activity) => {
+        outcome.channelActivity = activity?.spaceId === space && Array.isArray(activity.connections) ? activity : null;
+      }, (error) => {
+        noteReadFailure(`connector activity spaceId=${space}`, error);
+        outcome.channelActivity = null;
+      }).then(() => {
+        outcome.channelActivityPending = false;
+        named(namesPublished);
+      });
   const repliesBranch = repliesRead.then(async (replies) => {
     outcome.replies = replies;
     outcome.repliesPending = false;
@@ -2469,6 +2490,7 @@ export async function loadOggiData(client, now = new Date(), { onEssentials = nu
   await unreadBranch;
   if (answeredLate) named();
   await briefRead;
+  await activityLanded;
   // Voce 785aeb28bd18: where the load time went, step by step.
   outcome.timings = { ...stepMs, total: Math.max(0, nowMs() - loadStartedAt) };
   return outcome;
@@ -2671,6 +2693,8 @@ function renderAdvisorRow(doc, action, state, events = {}, disabled = false, pre
  *     brief?: { title: unknown, when: unknown, bullets: Array<string>, sources: Array<{ label: string, href: string }> } | null,
  *     missing?: Array<{ channel: unknown, label: unknown }>,
  *     connections?: Array<{ channel?: unknown, status?: unknown }>,
+ *     channelActivity?: any,
+ *     channelActivityPending?: boolean,
  *     channelAdapters?: unknown,
  *     channelsPartial?: boolean,
  *     channelsUnknown?: boolean,
@@ -3216,13 +3240,14 @@ export function renderOggi({
 
   // ---- Missing channels ----
   const missing = Array.isArray(home.missing) ? home.missing : [];
-  if (home.availability?.channels === false) {
+  if (home.availability?.channels === false && home.channelActivity == null && !home.channelActivityPending) {
     // Backlog 803d127c4458: even when the channels do not read (no space
     // yet, refused read, package not composed), the operator keeps the way
     // to connect one — the strip never strands them without a link.
     // Backlog 0c0186a242af: without a readable space the section is
     // unknown, never «not active» — Oggi did not read, so it cannot say.
     const note = el(doc, 'section', 'bo-oggi-section');
+    note.setAttribute('data-oggi-section', 'channels');
     note.appendChild(el(doc, 'p', 'bo-muted', home.channelsUnknown === true || schemaUnknown
       ? 'I canali non si sono potuti leggere in questo spazio.'
       : 'I canali non sono attivi in questo spazio.'));
@@ -3235,14 +3260,14 @@ export function renderOggi({
     note.appendChild(anchor);
     page.appendChild(note);
   } else {
-    // The prototype strip (9c7d1477a8d4, production 08/11 after #687):
-    // «x di 9 collegati», always the line «per non perdere nessun lead», and
-    // the names are the connectable lead channels missing (a connectable
-    // Telegram joins them, the count stays on the nine). The missing
-    // channels that are not leads to connect here (Google Calendar, Stripe)
-    // are named apart, so what the text promises adds up with the count.
-    const invite = Array.isArray(home.connections)
-      ? buildChannelInvite({ connections: home.connections, profile: home.profile ?? null, adapters: home.channelAdapters ?? null })
+    const profile = home.profile ?? null;
+    const adapters = home.channelAdapters ?? null;
+    const activity = withProfileConnections(home.channelActivity ?? null, profile);
+    const activityUnavailable = home.channelActivity === null;
+    const showCount = activity !== null || activityUnavailable;
+    const connections = activity?.connections ?? home.connections;
+    const invite = Array.isArray(connections)
+      ? buildChannelInvite({ connections, profile, adapters })
       : {
         connected: OGGI_TOTAL_CHANNELS - Math.min(missing.length, OGGI_TOTAL_CHANNELS),
         total: OGGI_TOTAL_CHANNELS,
@@ -3253,19 +3278,25 @@ export function renderOggi({
     // would undercount «x di 9» and could drop the very channel to invite.
     // The note renders even with no leads left, so a capped read never
     // passes for a complete one.
-    const partialChannels = home.channelsPartial === true && Array.isArray(home.connections);
+    const partialChannels = activity === null && home.channelsPartial === true && Array.isArray(home.connections);
+    const count = activity === null ? invite : syncChannelCount(syncChannelTable(activity, Date.now(), { profile, adapters }));
+    const countLabel = home.channelActivityPending
+      ? 'Lettura dei canali in corso…'
+      : `${count.connected} di ${count.total} collegati`;
     // With the adapters known the strip can name only «non ancora
     // disponibile» channels: the count still shows, without a Collega.
-    if (invite.leads.length > 0 || invite.aside !== null || partialChannels) {
+    if (invite.leads.length > 0 || invite.aside !== null || partialChannels || showCount || home.channelActivityPending) {
       const section = el(doc, 'section', 'bo-oggi-section');
       // backlog:ca53e443db44: keyed so the late refill swaps it in place
       // when the deferred profile lands — the strip is profile-dependent.
       section.setAttribute('data-oggi-section', 'channels');
       // The strip lands on #/connettori, whose head is the Collegamenti
       // Google card with the Collega links.
-      if (invite.leads.length > 0) {
+      if (home.channelActivityPending) {
+        section.appendChild(el(doc, 'p', 'bo-muted', countLabel));
+      } else if (invite.leads.length > 0) {
         const anchor = el(doc, 'a', 'bo-oggi-invite', '');
-        anchor.appendChild(el(doc, 'strong', undefined, `${invite.connected} di ${invite.total} collegati`));
+        anchor.appendChild(el(doc, 'strong', undefined, countLabel));
         const aside = invite.aside !== null ? ` (${invite.aside})` : '';
         anchor.appendChild(el(doc, 'span', undefined, ` Collega ${invite.leads.join(', ')} per non perdere nessun lead${aside} →`));
         anchor.setAttribute('href', '#/connettori');
@@ -3274,11 +3305,14 @@ export function renderOggi({
           navigate('#/connettori');
         });
         section.appendChild(anchor);
-      } else if (invite.aside !== null) {
+      } else if (invite.aside !== null || showCount) {
         const note = el(doc, 'p', 'bo-oggi-invite-note');
-        note.appendChild(el(doc, 'strong', undefined, `${invite.connected} di ${invite.total} collegati`));
-        note.appendChild(el(doc, 'span', undefined, ` (${invite.aside})`));
+        note.appendChild(el(doc, 'strong', undefined, countLabel));
+        if (invite.aside !== null) note.appendChild(el(doc, 'span', undefined, ` (${invite.aside})`));
         section.appendChild(note);
+      }
+      if (activityUnavailable) {
+        section.appendChild(el(doc, 'p', 'bo-muted', 'Stato sync non disponibile. Il conteggio usa i collegamenti letti da Oggi.'));
       }
       if (partialChannels) {
         section.appendChild(el(doc, 'p', 'bo-muted', `Mostro i primi ${home.connections.length} collegamenti (elenco parziale).`));
@@ -3607,6 +3641,8 @@ export function createOggiView(deps) {
         inbox,
         missing,
         connections: last.connections,
+        channelActivity: last.channelActivity,
+        channelActivityPending: last.channelActivityPending === true,
         channelAdapters: last.channelAdapters ?? null,
         channelsPartial: last.channelsPartial === true,
         channelsUnknown: last.channelsUnknown === true,
