@@ -1394,8 +1394,8 @@ const storage = { getItem: () => 'locale', setItem: () => {}, removeItem: () => 
 const view = createSyncView({ doc: document, mount: document.getElementById('view-module'), client, storage, navigate: () => {}, toast: () => {} });
 await view.render();
 document.getElementById('probe').textContent = JSON.stringify({
-  ok: document.getElementById('view-module').textContent.includes('Tutto sincronizzato'),
-  count: document.querySelector('.bo-sync-count')?.textContent,
+  ok: document.getElementById('view-module').textContent.includes('Tutto sincronizzato')
+    && document.querySelector('.bo-sync-count')?.textContent === '1 di 11 collegati',
 });
 document.title = 'stato-sync-ready';`;
     case 'spazi-accessi': return `
@@ -2113,8 +2113,7 @@ export function assertProbe(name, probe) {
       return;
     }
     case 'stato-sync': {
-      if (probe.ok !== true) throw new Error('stato-sync: the probe shows no healthy sync state');
-      if (probe.count !== '1 di 11 collegati') throw new Error('stato-sync: the channel count differs from the Oggi fixture');
+      if (probe.ok !== true) throw new Error('stato-sync: expected a healthy sync state with the same count as the Oggi fixture');
       return;
     }
     case 'agenti': {

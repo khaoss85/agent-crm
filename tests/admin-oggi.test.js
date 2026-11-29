@@ -2610,6 +2610,8 @@ test('07129a208435: Oggi and Stato sync render the same count from the scoped ac
     { connectionKey: 'sms:provider', channel: 'sms', status: 'active' },
     { connectionKey: 'telegram:provider', channel: 'telegram', status: 'pending' },
   ];
+  const activity = { spaceId, connections, feed: [], needsFix: 0 };
+  const delayedActivity = Promise.withResolvers();
   const reads = [];
   const client = {
     async request(path, options = {}) {
@@ -2618,8 +2620,9 @@ test('07129a208435: Oggi and Stato sync render the same count from the scoped ac
       if (path === '/api/schema') return { domains: { channels: {} } };
       if (path === '/api/profile') return null;
       if (path.startsWith('/api/connectors/activity?')) {
-        assert.equal(new URL(path, 'http://localhost').searchParams.get('spaceId'), spaceId);
-        return { spaceId, connections, feed: [], needsFix: 0 };
+        const query = new URL(path, 'http://localhost').searchParams;
+        assert.equal(query.get('spaceId'), spaceId);
+        return query.has('feedLimit') ? delayedActivity.promise : activity;
       }
       // The generic scoped records omit the synthetic mailbox and SMS
       // that the activity surface actually returned for this space.
@@ -2631,15 +2634,22 @@ test('07129a208435: Oggi and Stato sync render the same count from the scoped ac
   const doc = createFakeDocument();
   const oggi = createMount();
   const sync = createMount();
-  await createOggiView({ doc, mount: oggi, client, spaceId: () => spaceId, navigate() {} })
+  const oggiRendered = createOggiView({ doc, mount: oggi, client, spaceId: () => spaceId, navigate() {} })
     .render({ spaceName: 'Prova', now: OGGI_NOW });
+  const shownCount = (mount) => mount.textContent.match(/\d+ di \d+ collegati/u)?.[0];
+  try {
+    await settle(() => oggi.textContent.includes('Lettura dei canali in corso'));
+    assert.equal(shownCount(oggi), undefined, 'the first paint must not advertise a provisional count');
+  } finally {
+    delayedActivity.resolve(activity);
+    await oggiRendered;
+  }
   await createSyncView({
     doc, mount: sync, client,
     storage: { getItem: () => spaceId, setItem() {}, removeItem() {} },
     navigate() {}, toast() {},
   }).render();
 
-  const shownCount = (mount) => mount.textContent.match(/\d+ di \d+ collegati/u)?.[0];
   assert.equal(shownCount(sync), '2 di 11 collegati');
   assert.equal(shownCount(oggi), shownCount(sync));
   assert.equal(reads.filter((path) => path.startsWith('/api/connectors/activity?')).length, 2);
