@@ -2680,6 +2680,33 @@ test('07129a208435: Oggi labels the fallback when shared activity cannot be read
   }
 });
 
+test('07129a208435: Oggi keeps the fallback count when all local channels are connected', async () => {
+  const spaceId = 'a20bce15-611a-45fd-9078-ec21390fa765';
+  const connections = [
+    'whatsapp', 'instagram', 'messenger', 'tiktok', 'gmail', 'voice', 'site-form', 'google-calendar', 'stripe',
+  ].map((channel) => ({ channel, status: 'active' }));
+  const invite = buildChannelInvite({ connections });
+  assert.deepEqual(invite.leads, []);
+  assert.equal(invite.aside, null);
+
+  const mount = createMount();
+  const client = {
+    async request(path, options = {}) {
+      enforceAdminWriteGate(path, options);
+      if (path === '/api/schema') return { domains: { channels: {} } };
+      if (path.startsWith('/api/modules/channel-connection/records?')) return { items: connections };
+      if (path.startsWith('/api/connectors/activity?')) throw new Error('activity unavailable');
+      return { items: [] };
+    },
+  };
+  await createOggiView({ doc: createFakeDocument(), mount, client, spaceId: () => spaceId, navigate() {} })
+    .render({ spaceName: 'Prova', now: OGGI_NOW });
+
+  assert.match(mount.textContent, /9 di 9 collegati/u);
+  assert.match(mount.textContent, /Stato sync non disponibile. Il conteggio usa i collegamenti letti da Oggi[.]/u);
+  assert.doesNotMatch(mount.textContent, /Lettura dei canali in corso/u);
+});
+
 // Backlog 6d0df351: the pilot shape — the schema serves only WhatsApp and
 // Telegram. Oggi invites exactly those (Telegram joins from outside the
 // nine); what no adapter serves reads «non ancora disponibile», never Collega.

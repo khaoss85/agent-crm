@@ -3263,6 +3263,8 @@ export function renderOggi({
     const profile = home.profile ?? null;
     const adapters = home.channelAdapters ?? null;
     const activity = withProfileConnections(home.channelActivity ?? null, profile);
+    const activityUnavailable = home.channelActivity === null;
+    const showCount = activity !== null || activityUnavailable;
     const connections = activity?.connections ?? home.connections;
     const invite = Array.isArray(connections)
       ? buildChannelInvite({ connections, profile, adapters })
@@ -3283,7 +3285,7 @@ export function renderOggi({
       : `${count.connected} di ${count.total} collegati`;
     // With the adapters known the strip can name only «non ancora
     // disponibile» channels: the count still shows, without a Collega.
-    if (invite.leads.length > 0 || invite.aside !== null || partialChannels || activity !== null || home.channelActivityPending) {
+    if (invite.leads.length > 0 || invite.aside !== null || partialChannels || showCount || home.channelActivityPending) {
       const section = el(doc, 'section', 'bo-oggi-section');
       // backlog:ca53e443db44: keyed so the late refill swaps it in place
       // when the deferred profile lands — the strip is profile-dependent.
@@ -3303,13 +3305,13 @@ export function renderOggi({
           navigate('#/connettori');
         });
         section.appendChild(anchor);
-      } else if (invite.aside !== null || activity !== null) {
+      } else if (invite.aside !== null || showCount) {
         const note = el(doc, 'p', 'bo-oggi-invite-note');
         note.appendChild(el(doc, 'strong', undefined, countLabel));
         if (invite.aside !== null) note.appendChild(el(doc, 'span', undefined, ` (${invite.aside})`));
         section.appendChild(note);
       }
-      if (home.channelActivity === null) {
+      if (activityUnavailable) {
         section.appendChild(el(doc, 'p', 'bo-muted', 'Stato sync non disponibile. Il conteggio usa i collegamenti letti da Oggi.'));
       }
       if (partialChannels) {
