@@ -692,7 +692,7 @@ export function isPhraseUnclear(error) {
 export const PHRASE_UNCLEAR_NOTE = 'Non ho capito ogni quanto farlo. Puoi scrivere per esempio «ogni lunedì» o «ogni giorno», '
   + 'oppure farlo fare una volta sola, adesso.';
 
-/** Restyle 19/11: after an incarico with no schedule ran once on its own. */
+/** After the operator confirms a one-time assignment. */
 export const PHRASE_ONCE_FALLBACK_NOTE = 'Non c’era ogni quanto farlo, quindi parte una volta, adesso. Per ripeterlo scrivi per esempio «ogni lunedì».';
 
 /** Italian message for a refused instruction. @param {unknown} error */
@@ -944,7 +944,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     runs: /** @type {Array<any>} */ ([]),
     capped: false,
     unavailable: /** @type {Array<string>} */ ([]),
-    /** @type {Map<string, { text: string, busy: boolean, error: string, unclear: boolean, done: string, attempt: any }>} */
+    /** @type {Map<string, { text: string, busy: boolean, error: string, unclear: { phrase: string, costPerRunCents: number } | null, done: string, attempt: any }>} */
     drafts: new Map(),
     /** slug being added, or null */
     adding: /** @type {string | null} */ (null),
@@ -1025,7 +1025,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
   }
 
   function draftOf(key) {
-    if (!state.drafts.has(key)) state.drafts.set(key, { text: '', cost: '', busy: false, error: '', unclear: false, done: '', attempt: null });
+    if (!state.drafts.has(key)) state.drafts.set(key, { text: '', cost: '', busy: false, error: '', unclear: null, done: '', attempt: null });
     return /** @type {any} */ (state.drafts.get(key));
   }
 
@@ -1232,13 +1232,12 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
   }
 
   /**
-   * @param {any} agent @param {boolean} [once]
-   * @param {{ phrase: string, costPerRunCents: number } | null} [fallback] the
-   *   «una volta» retry of an unclear phrase: it sends the words and cost of
-   *   the attempt that failed, never what the field holds now (review #1072
-   *   giro 2 P1: typing during «Invio…» must not change what is sent).
+   * @param {any} agent
+   * @param {{ phrase: string, costPerRunCents: number } | null} [proposal]
+   *   The original words and cost stay together even if the user edits
+   *   during the request (#1072).
    */
-  async function sendInstruction(agent, once = false, fallback = null) {
+  async function sendInstruction(agent, proposal = null) {
     // Review #661: the shell space may have changed under this screen.
     // Never write to the space left behind: repaint on the active one.
     if (readSpace() !== state.space) {
@@ -1246,11 +1245,12 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       return;
     }
     const draft = draftOf(agent.sourceKey);
-    const phrase = fallback !== null ? fallback.phrase : draft.text.trim();
+    const phrase = proposal !== null ? proposal.phrase : draft.text.trim();
     if (draft.busy || phrase === '' || !state.space) return;
+    if (proposal === null) draft.unclear = null;
     // backlog:1f7cb20d3c30: a capped agent needs the cost of one run.
-    let costPerRunCents = fallback !== null ? fallback.costPerRunCents : 0;
-    if (fallback === null && agent.capCents !== null && agent.capCents !== undefined) {
+    let costPerRunCents = proposal !== null ? proposal.costPerRunCents : 0;
+    if (proposal === null && agent.capCents !== null && agent.capCents !== undefined) {
       const cents = parseEuroToCents(String(draft.cost ?? ''));
       if (cents === null || cents <= 0) {
         draft.error = AGENT_COST_NEEDED_NOTE;
@@ -1266,9 +1266,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     paint();
     draft.attempt = assignAttempt(draft.attempt, { spaceId: state.space, agentSourceKey: agent.sourceKey, phrase, costPerRunCents });
     try {
-      const made = await assignToAgent(bound, draft.attempt, { once, nowIso: now() });
+      const made = await assignToAgent(bound, draft.attempt, { once: proposal !== null, nowIso: now() });
       draft.busy = false;
-      draft.unclear = false;
+      draft.unclear = null;
       // What was typed during «Invio…» is a new incarico in the making: only
       // the words that were sent leave the field.
       if (draft.text.trim() === phrase) {
@@ -1280,7 +1280,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       // hand-written agent with no engine waits for it, a paused one stays
       // off until Riattiva.
       draft.done = `Incarico dato a ${agent.name}: ${made ? describeSchedule(made).toLowerCase() : 'registrato'}.`
-        + (fallback !== null ? ` ${PHRASE_ONCE_FALLBACK_NOTE}` : '')
+        + (proposal !== null ? ` ${PHRASE_ONCE_FALLBACK_NOTE}` : '')
         + (agent.engine === false ? ` ${AGENT_WAIT_ENGINE_DONE}` : '')
         + (agent.status === 'paused' ? ` ${agent.name} ${AGENT_PAUSED_DONE}` : '');
       if (await reload()) paint();
@@ -1289,17 +1289,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       scheduleFollowups();
     } catch (error) {
       draft.busy = false;
-      if (isPhraseUnclear(error) && !once) {
-        // Restyle 19/11 (Dan: pochi clic): an incarico with no «ogni quanto»
-        // runs once, now — the reading of a task given without a schedule —
-        // and the outcome says how to make it repeat. No extra press.
-        // The fallback travels as an argument of this one call, never in
-        // the draft: a failed retry cannot leave it set for the next
-        // incarico (review #1072 P1).
-        await sendInstruction(agent, true, { phrase, costPerRunCents });
-        return;
-      } else if (isPhraseUnclear(error)) {
-        draft.unclear = true;
+      if (isPhraseUnclear(error) && proposal === null) {
+        // backlog:086c6656c5df: show a one-time schedule and wait for consent.
+        draft.unclear = { phrase, costPerRunCents };
       } else {
         draft.error = assignErrorText(error);
       }
@@ -1430,15 +1422,16 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       // the press; the repaint keeps it from draft.busy, and a press that
       // writes nothing (empty line) gets the button back.
       const release = uiHold(send, 'Invio…');
-      void sendInstruction(card, false).finally(() => release());
+      void sendInstruction(card).finally(() => release());
     });
     box.appendChild(form);
     if (draft.unclear) {
       const unclear = el(documentNode, 'div', 'bo-agent-unclear');
-      unclear.appendChild(el(documentNode, 'p', null, PHRASE_UNCLEAR_NOTE));
+      const proposal = draft.unclear;
+      unclear.appendChild(el(documentNode, 'p', null, `${PHRASE_UNCLEAR_NOTE} «${proposal.phrase}»`));
       const once = uiButton(documentNode, { variant: 'secondary', small: true, label: 'Fallo una volta, adesso', attrs: { type: 'button', 'data-action': 'once' } });
       once.disabled = draft.busy;
-      once.addEventListener('click', () => { void sendInstruction(card, true); });
+      once.addEventListener('click', () => { void sendInstruction(card, proposal); });
       unclear.appendChild(once);
       box.appendChild(unclear);
     }
