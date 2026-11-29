@@ -1,5 +1,7 @@
 # Tasks
 
+- [x] Sales playbook website source (ad7e03ac3670): use page text from the application's website reader in the existing proposal flow. The application still needs to wire the reader and the backoffice editor.
+
 - [x] Contact card archive follow-up (91c92940274c): integrate the service/card projection from #1077; restore refreshes the active card, named refusal codes select action-specific text, and unrelated 409/503 keep the shared error handling. Live verification and merge remain independently gated.
 
 The first unchecked item is the default next task for Codex.
