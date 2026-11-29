@@ -18,6 +18,7 @@ import { enforceAdminWriteGate } from './helpers/admin-strict-client.js';
 const CATALOG = {
   products: [
     { active: true, sku: 'taglio', name: 'Taglio', offers: [{ active: true, currency: 'EUR', components: [{ chargeType: 'one_time', pricingModel: 'per_unit', unitAmountCents: 4500 }] }] },
+    { active: true, sku: 'piega', name: 'Piega', offers: [{ active: true, currency: 'EUR', components: [{ chargeType: 'one_time', pricingModel: 'per_unit', unitAmountCents: 3000 }] }] },
   ],
 };
 
@@ -36,14 +37,17 @@ function customersOf(items) {
   };
 }
 
-function stubClient() {
+function stubClient({ serviceReadFails = false } = {}) {
   const calls = [];
   return {
     calls,
     async request(path, options = {}) {
       enforceAdminWriteGate(path, options);
       calls.push({ path, method: options.method ?? 'GET', body: options.body });
-      if (path === '/api/appointments/services') throw notFound();
+      if (path === '/api/appointments/services') {
+        if (serviceReadFails) throw Object.assign(new Error('services unavailable'), { status: 503 });
+        throw notFound();
+      }
       if (path.startsWith('/api/catalog/products')) return CATALOG;
       if (path.startsWith('/api/customer-data/profile/')) throw notFound();
       if (path.startsWith('/api/customer-data/customers')) {
@@ -71,10 +75,9 @@ async function settle(rounds = 12) {
   for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function openManual() {
+async function openManual(client = stubClient()) {
   const doc = createFakeDocument();
   const mount = createMount();
-  const client = stubClient();
   const view = createCalendarioView({
     searchDelayMs: 0, doc, mount, client, now: () => new Date('2026-10-21T06:00:00Z'),
   });
@@ -87,14 +90,6 @@ async function openManual() {
 }
 
 const missingNote = (mount) => mount.findAll('p').find((node) => (node.textContent ?? '').startsWith('Mancano dei dati'));
-const resultsBox = (mount) => mount.findAll('div').find((node) => node.getAttribute('data-role') === 'customer-results');
-
-test('il box dei suggerimenti tiene una riga: il pannello non salta (backlog:1e3393038b8b)', async () => {
-  const { mount } = await openManual();
-  const box = resultsBox(mount);
-  assert.ok(box, 'the customer results box paints with the form');
-  assert.equal(box.getAttribute('style'), 'min-height: 40px', 'one reserved row keeps the panel still');
-});
 
 test('«Mancano dei dati» resta finché manca un dato (backlog:1e3393038b8b)', async () => {
   const { mount } = await openManual();
@@ -102,13 +97,14 @@ test('«Mancano dei dati» resta finché manca un dato (backlog:1e3393038b8b)', 
     mount.findAll('input').map((node) => [node.getAttribute('name'), node])
       .concat(mount.findAll('select').map((node) => [node.getAttribute('name'), node])),
   );
-  // Conferma a form vuoto: la nota elenca cliente e persona (servizio e
-  // orari sono proposti in automatico con un listino da una voce sola).
+  // Conferma a form vuoto: gli orari sono già proposti, ma il listino
+  // offre più servizi e richiede una scelta.
   mount.querySelector('.cal-manual').findAll('button').find((node) => node.textContent === 'Conferma').dispatch('click');
   await settle(14);
   assert.ok(missingNote(mount), 'the missing-data note paints after Conferma');
   assert.ok(missingNote(mount).textContent.includes('cliente'), 'the note names the customer');
   assert.ok(missingNote(mount).textContent.includes('persona del team'), 'the note names the person');
+  assert.ok(missingNote(mount).textContent.includes('servizio'), 'the note names the service');
   // La scelta del cliente riempie un dato solo: la nota resta e nomina
   // chi manca ancora, invece di sparire.
   const search = mount.querySelector('input[name="customerSearch"]');
@@ -120,11 +116,26 @@ test('«Mancano dei dati» resta finché manca un dato (backlog:1e3393038b8b)', 
   assert.ok(missingNote(mount), 'the note stays after the customer pick');
   assert.ok(!missingNote(mount).textContent.includes('cliente'), 'the note no longer names the customer');
   assert.ok(missingNote(mount).textContent.includes('persona del team'), 'the note still names the person');
-  // L'ultimo dato mancante chiude la nota, come prima.
+  assert.ok(missingNote(mount).textContent.includes('servizio'), 'the note still names the service');
   byName().teamMemberId.value = 'marco';
   byName().teamMemberId.dispatch('input');
+  assert.match(missingNote(mount).textContent, /Mancano dei dati: servizio\./);
+  // L'ultimo dato mancante chiude la nota, anche con il solo evento change.
+  byName().serviceKey.value = 'taglio';
+  byName().serviceKey.dispatch('change');
   await settle(2);
   assert.equal(missingNote(mount), undefined, 'the note goes once nothing is missing');
+});
+
+test('un errore di lettura dei servizi conserva la nota e spiega il blocco', async () => {
+  const { mount, client } = await openManual(stubClient({ serviceReadFails: true }));
+  mount.querySelector('.cal-manual').findAll('button').find((node) => node.textContent === 'Conferma').dispatch('click');
+  await settle();
+  const note = missingNote(mount);
+  assert.ok(note, 'missing data stays visible even when the service list fails');
+  assert.match(note.textContent, /persona del team/);
+  assert.match(note.textContent, /servizi prenotabili non si sono potuti leggere/);
+  assert.ok(client.calls.every((call) => call.path !== '/api/appointments/confirm'));
 });
 
 test('il blocco segue l\u2019ora di fine mentre la si cambia (backlog:1e3393038b8b)', async () => {
@@ -164,4 +175,18 @@ test('il blocco segue l\u2019ora di fine mentre la si cambia (backlog:1e3393038b
   await settle(2);
   assert.equal(pick().getAttribute('style'), 'grid-row: 5 / span 4; grid-column: 1 / -1', 'the block spans the edited end');
   assert.ok((pick().textContent ?? '').includes('11:00'), 'the block names the edited end');
+  form.end.value = '';
+  form.end.dispatch('input');
+  assert.match(pick().textContent, /11:00$/, 'an incomplete time keeps the last valid block');
+  form.end.value = '20:00';
+  form.end.dispatch('input');
+  assert.equal(pick().getAttribute('style'), 'grid-row: 5 / span 32; grid-column: 1 / -1', 'a late end clips at 18:00');
+  assert.match(pick().textContent, /20:00$/, 'the label still names the actual time');
+  form.start.value = '08:00';
+  form.start.dispatch('change');
+  assert.equal(pick().getAttribute('style'), 'grid-row: 1 / span 36; grid-column: 1 / -1', 'an early start clips at 09:00');
+  mount.querySelector('.cal-manual').findAll('button').find((node) => node.textContent === 'Conferma').dispatch('click');
+  await settle();
+  assert.equal(pick().getAttribute('style'), 'grid-row: 1 / span 36; grid-column: 1 / -1', 'the repaint clips the same span');
+  assert.equal(pick().textContent, '08:00–20:00', 'the repaint keeps both draft times');
 });

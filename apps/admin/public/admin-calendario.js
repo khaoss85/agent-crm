@@ -635,14 +635,23 @@ export function romeMinutes(value) {
 export function gridRowsFor(startsAt, endsAt) {
   const startMin = romeMinutes(startsAt);
   const endMin = romeMinutes(endsAt);
-  if (startMin === null || endMin === null || endMin <= startMin) {
-    return { row: 1, span: 1 };
-  }
+  if (startMin === null || endMin === null || endMin <= startMin) return { row: 1, span: 1 };
+  return gridRowsForMinutes(startMin, endMin);
+}
+
+/** Grid bounds shared by stored events and the editable slot pick. @param {number} startMin @param {number} endMin */
+function gridRowsForMinutes(startMin, endMin) {
   const clampedStart = Math.min(Math.max(startMin, GRID_START_MINUTES), GRID_END_MINUTES);
   const clampedEnd = Math.min(Math.max(endMin, GRID_START_MINUTES + GRID_ROW_MINUTES), GRID_END_MINUTES);
   const row = Math.min(Math.floor((clampedStart - GRID_START_MINUTES) / GRID_ROW_MINUTES), GRID_ROWS - 1) + 1;
   const span = Math.max(1, Math.ceil((Math.max(clampedEnd, clampedStart + 1) - (GRID_START_MINUTES + (row - 1) * GRID_ROW_MINUTES)) / GRID_ROW_MINUTES));
   return { row, span: Math.min(span, GRID_ROWS - row + 1) };
+}
+
+/** @param {number} start @param {number} end */
+function slotPickStyle(start, end) {
+  const { row, span } = gridRowsForMinutes(start, end);
+  return `grid-row: ${row} / span ${span}; grid-column: 1 / -1`;
 }
 
 /**
@@ -2742,7 +2751,7 @@ export function createCalendarioView(deps) {
     if (!pick && (viewportWidth <= 0 || viewportHeight <= 0)) return;
     // backlog:3582d91635cb: the form never leaves the screen — beside the
     // picked slot, or at the top right of the grid, then clamped to the
-    // viewport with its live height (customer suggestions open included).
+    // viewport with its live height.
     if (pick && typeof pick.getBoundingClientRect === 'function') {
       const at = pick.getBoundingClientRect();
       if (viewportWidth <= 0 || viewportHeight <= 0) {
@@ -2760,15 +2769,6 @@ export function createCalendarioView(deps) {
     const leftVp = Math.min(Math.max(box.right - 12 - width, margin), Math.max(margin, viewportWidth - margin - width));
     pop.setAttribute('style', `left: ${Math.round(leftVp - box.left)}px; top: ${Math.round(topVp - box.top)}px`);
   }
-
-  /** The open form popover, re-seated after its height changed (suggestions in or out). */
-  function reseatFormPopover() {
-    const pop = mount.querySelector('[data-role="manual-pop"]');
-    const main = mount.querySelector('.cal-main');
-    if (!pop || !main || pop.getAttribute('hidden') !== null) return;
-    placePopover(main, pop);
-  }
-
 
   /**
    * BO-F6-11 fetta 2 (specs/calendario.md C3): the "Nuovo appuntamento" menu.
@@ -3808,7 +3808,7 @@ export function createCalendarioView(deps) {
           className: 'cal-pick',
           attrs: {
             'data-role': 'slot-pick',
-            style: `grid-row: ${rowsOf(state.selection.start, state.selection.end)}; grid-column: 1 / -1`,
+            style: slotPickStyle(state.selection.start, state.selection.end),
           },
           text: `${minutesLabel(state.selection.start)}–${minutesLabel(state.selection.end)}`,
         }));
@@ -5132,7 +5132,6 @@ export function createCalendarioView(deps) {
       state.customerItems = [];
       state.customerError = null;
       paintCustomerResults(liveCustomerBox());
-      reseatFormPopover();
       return;
     }
     // The space the search asked in: an answer never paints in another one.
@@ -5184,7 +5183,6 @@ export function createCalendarioView(deps) {
       });
     }
     paintCustomerResults(liveCustomerBox());
-    reseatFormPopover();
   }
 
   /**
@@ -5213,6 +5211,7 @@ export function createCalendarioView(deps) {
   function paintCustomerResults(box) {
     if (!box || typeof box.appendChild !== 'function') return;
     while (box.firstChild) box.removeChild(box.firstChild);
+    box.scrollTop = 0;
     if (state.customerError) {
       box.appendChild(el(doc, 'p', { className: 'empty', text: state.customerError }));
       return;
@@ -5589,11 +5588,10 @@ export function createCalendarioView(deps) {
       placeholder: 'Cerca per nome…',
       value: state.customerQuery,
     });
-    const box = el(doc, 'div', { attrs: { 'data-role': 'customer-results' } });
-    // backlog:1e3393038b8b — the suggestions box keeps one row (~40px)
-    // whether answers are in or out, so the panel never jumps under the
-    // Cliente field while typing; reseatFormPopover only re-seats it.
-    box.setAttribute('style', 'min-height: 40px');
+    const box = el(doc, 'div', {
+      className: 'cal-customer-results',
+      attrs: { 'data-role': 'customer-results' },
+    });
     const field = search.querySelector('input');
     if (field) {
       field.addEventListener('input', () => {
@@ -5904,7 +5902,7 @@ export function createCalendarioView(deps) {
     const trackKind = () => {
       state.manualRecurrence = { kind: String(select.value ?? 'none') };
       state.manualTyped.add('recurrence');
-      state.bookingNote = '';
+      if (!state.bookingNoteMissing) state.bookingNote = '';
       renderAll();
     };
     select.addEventListener('input', trackKind);
@@ -6004,9 +6002,9 @@ export function createCalendarioView(deps) {
     const followManualPick = () => {
       if (!state.selection) return;
       const day = String(inputs.date?.value ?? '');
-      if (day === '' || day !== state.selection.key) return;
+      if (day !== state.selection.key) return;
       const toMin = (text) => {
-        const match = /^(\d{2}):(\d{2})$/.exec(String(text ?? ''));
+        const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(text ?? ''));
         if (!match) return null;
         return Number(match[1]) * 60 + Number(match[2]);
       };
@@ -6015,8 +6013,8 @@ export function createCalendarioView(deps) {
       if (start === null || end === null || end <= start) return;
       state.selection = { ...state.selection, start, end };
       const pick = mount.querySelector?.('[data-role="slot-pick"]');
-      if (pick && typeof pick.setAttribute === 'function') {
-        pick.setAttribute('style', `grid-row: ${rowsOf(start, end)}; grid-column: 1 / -1`);
+      if (pick) {
+        pick.setAttribute('style', slotPickStyle(start, end));
         pick.textContent = `${minutesLabel(start)}–${minutesLabel(end)}`;
       }
     };
@@ -6028,11 +6026,14 @@ export function createCalendarioView(deps) {
       // track every keystroke live, so an unrelated re-render (week load,
       // slot search, phrase draft) never discards unsubmitted edits.
       if (state.manual?.[name] != null) input.value = String(state.manual[name]);
-      input.addEventListener('input', () => {
+      const tracksSlot = name === 'date' || name === 'start' || name === 'end';
+      const trackValue = () => {
         state.manual = { ...(state.manual ?? {}), [name]: String(input.value ?? '') };
         state.manualTyped.add(name);
-        if (name === 'date' || name === 'start' || name === 'end') followManualPick();
-      });
+        if (tracksSlot) followManualPick();
+      };
+      input.addEventListener('input', trackValue);
+      if (tracksSlot) input.addEventListener('change', trackValue);
       inputs[name] = input;
       // Giorno, Luogo, Link and Note take the row; Inizio and Fine sit side
       // by side, so no date ever gets cut on the 340 px popover.
@@ -6089,20 +6090,13 @@ export function createCalendarioView(deps) {
     // every keystroke recomputes it from the live fields, so it stays —
     // naming what is still missing — until nothing is. Other notes keep
     // the old rule: any edit clears them at once.
+    const bookingNoteNode = el(doc, 'p', { className: 'empty', text: state.bookingNote });
     const refreshBookingNote = () => {
-      if (!state.bookingNoteMissing) {
-        state.bookingNote = '';
-        bookingNoteNode.textContent = '';
-        return;
-      }
-      const missing = missingManualFields(inputs);
-      if (missing.length === 0) {
-        state.bookingNoteMissing = false;
-        state.bookingNote = '';
-      } else {
-        state.bookingNote = missingNoteText(missing);
-      }
+      const missing = state.bookingNoteMissing ? missingManualFields(inputs) : [];
+      state.bookingNoteMissing = missing.length > 0;
+      state.bookingNote = state.bookingNoteMissing ? missingNoteText(missing) : '';
       bookingNoteNode.textContent = state.bookingNote;
+      if (!state.bookingNote) bookingNoteNode.setAttribute('hidden', 'hidden');
     };
     for (const node of Object.values(inputs)) {
       node?.addEventListener?.('input', refreshBookingNote);
@@ -6205,16 +6199,7 @@ export function createCalendarioView(deps) {
     // backlog:1e3393038b8b — a repaint recomputes a live missing-data note
     // from the fields on screen, so picks, resets and re-renders name what
     // is still missing instead of keeping a stale list or dropping it.
-    if (state.bookingNoteMissing) {
-      const missing = missingManualFields(inputs);
-      if (missing.length === 0) {
-        state.bookingNoteMissing = false;
-        state.bookingNote = '';
-      } else {
-        state.bookingNote = missingNoteText(missing);
-      }
-    }
-    const bookingNoteNode = el(doc, 'p', { className: 'empty', text: state.bookingNote });
+    if (state.bookingNoteMissing) refreshBookingNote();
     if (state.bookingNote) panel.appendChild(bookingNoteNode);
     return panel;
   }
@@ -6321,21 +6306,22 @@ export function createCalendarioView(deps) {
   }
 
   /**
-   * Required manual fields of the live form nodes, checked before any
-   * request: empty ones are named in Italian next to the form, and nothing
-   * is sent until the operator fills them (backlog:9046f940).
-   */
-  /**
    * backlog:1e3393038b8b — the missing-data panel note for the live field
    * list, naming what is still empty. One function, both writers: the
    * submit refusal and every later recompute, so the note never goes stale.
    * @param {Array<string>} missing
    */
   function missingNoteText(missing) {
+    const message = `Mancano dei dati: ${missing.join(', ')}.`;
     return state.servicesMode === 'failed' && missing.includes('servizio')
-      ? 'I servizi prenotabili non si sono potuti leggere: riprova tra poco, nessuna prenotazione parte senza.'
-      : `Mancano dei dati: ${missing.join(', ')}. Compilali prima di confermare.`;
+      ? `${message} I servizi prenotabili non si sono potuti leggere: riprova tra poco, nessuna prenotazione parte senza.`
+      : `${message} Compilali prima di confermare.`;
   }
+  /**
+   * Required manual fields of the live form nodes, checked before sending a
+   * booking request (backlog:9046f940).
+   * @param {any} inputs
+   */
   function missingManualFields(inputs) {
     return missingBookingFields(
       {
