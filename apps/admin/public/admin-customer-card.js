@@ -3704,11 +3704,8 @@ export function createCustomerCardView(deps) {
       row.appendChild(add);
       box.appendChild(row);
     }
-    // Voce 1a066ddfe42a: plain Italian empty states; the English card reasons
-    // stay in the API response, never on screen.
-    fact('Telefono', card?.phone?.available === true && card.phone.value
-      ? String(card.phone.value)
-      : 'Nessun telefono collegato');
+    const phone = card?.phone?.available === true && card.phone.value ? String(card.phone.value) : '';
+    if (phone.trim() !== '') fact('Telefono', phone);
     fact('Stato', statusLabel(card?.status?.value));
     // Voce 1a066ddfe42a, P2 di review: «nessuna attività» è definitivo solo a
     // prove complete (le tre sezioni leggibili con conteggio esatto a zero),

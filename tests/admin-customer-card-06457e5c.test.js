@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createCustomerCardView } from '../apps/admin/public/admin-customer-card.js';
+import { runChromium, runnableChromium } from '../scripts/bo-shots.js';
 import { createFakeDocument, createMount } from './helpers/fake-dom.js';
 import { enforceAdminWriteGate } from './helpers/admin-strict-client.js';
 
@@ -181,7 +186,44 @@ test('06457e5c9717: badge Offerta sempre nello stesso posto, «—» se lo stato
   assert.equal(kids[kids.length - 1].textContent, '—', 'an unknown state reads as a dash, never missing');
 });
 
-test('06457e5c9717: email vuota non legge «non disponibile», invita ad aggiungerla', async () => {
+test('06457e5c9717: il badge Offerta resta a destra del nome anche con uno stato lungo', async (t) => {
+  const browser = runnableChromium();
+  if (!browser) return t.skip('no runnable Chromium');
+  const stylesheet = new URL('../apps/admin/public/styles.css', import.meta.url);
+  const dir = mkdtempSync(join(tmpdir(), 'scheda-offerta-'));
+  const page = join(dir, 'offer.html');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(page, `<!doctype html><meta charset="utf-8">
+    <link rel="stylesheet" href="${stylesheet.href}">
+    <div class="bo-scheda-card-offer" style="width: 174px">
+      ${['—', 'Qualificazione', 'UnoStatoPersonalizzatoMoltoLungo'].map((status) => `
+        <p class="bo-scheda-offer">
+          <span class="bo-scheda-offer-name">Pacchetto di prova</span>
+          <span class="bo-scheda-sep"> · </span>
+          <span class="bo-scheda-offer-state">${status}</span>
+        </p>`).join('')}
+    </div>
+    <script>
+      addEventListener('load', () => {
+        const pinned = Array.from(document.querySelectorAll('.bo-scheda-offer')).every((row) => {
+          const line = row.getBoundingClientRect();
+          const badge = row.querySelector('.bo-scheda-offer-state').getBoundingClientRect();
+          return Math.abs(line.right - badge.right) < 1 && Math.abs(line.top - badge.top) < 1
+            && row.scrollWidth <= row.clientWidth + 1;
+        });
+        document.title = 'offer-badge-' + pinned;
+      });
+    </script>`);
+  const result = await runChromium(browser.binary, [
+    '--headless', ...browser.flags, '--allow-file-access-from-files', '--disable-background-networking',
+    '--dump-dom', '--window-size=390,900', '--virtual-time-budget=5000', pathToFileURL(page).href,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /<title>offer-badge-true<\/title>/,
+    'short and long statuses align to the top right in the same row without horizontal overflow');
+});
+
+test('06457e5c9717: Email vuota invita ad aggiungerla e Telefono vuoto resta nascosto', async () => {
   const card = { ...CARD, email: null };
   const profile = {
     ...PROFILE,
@@ -192,6 +234,8 @@ test('06457e5c9717: email vuota non legge «non disponibile», invita ad aggiung
   };
   const { mount } = await open(fakeClient({ card, profile }));
   assert.ok(!mount.textContent.includes('non disponibile'), 'no bare «non disponibile» on screen');
+  assert.ok(!mount.findAll('p').some((node) => node.getAttribute('class') === 'bo-scheda-fact'
+    && node.textContent.startsWith('Telefono')), 'an empty phone does not render a Details row');
   const add = mount.findAll('button').find((node) => node.getAttribute('aria-label') === 'Aggiungi Email');
   assert.ok(add, 'the empty email invites to add it');
   add.dispatch('click');

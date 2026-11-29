@@ -1548,7 +1548,8 @@ test('1a066ddfe42a: la scheda senza dati e con inglese/API grezza resta tutta it
   }));
   const text = mount.textContent;
   assertCustomerItalian(text, 'bare card');
-  assert.ok(text.includes('Nessun telefono collegato'), 'empty phone reads as plain Italian');
+  assert.ok(!mount.findAll('p').some((node) => node.getAttribute('class') === 'bo-scheda-fact'
+    && node.textContent.startsWith('Telefono')), 'the empty phone row is hidden');
   // Voce 2f2d22f2: «Offerta» also names a quick-action tile now — the block
   // is the offer section (its h4), not the whole text.
   assert.equal(mount.findAll('h4').filter((node) => node.textContent === 'Offerta').length, 0,
