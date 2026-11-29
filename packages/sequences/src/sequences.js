@@ -1335,21 +1335,30 @@ export async function advanceSequences({
           } catch (error) {
             if (!isWinnerConflict(error)) throw error;
           }
-        } else if (stored[0].status === 'waiting-approval') {
-          // A waiting row the human corrected carries the corrected text:
-          // keeping it is the correction (backlog:d1f18fcedd12) — recomputing
-          // would silently discard what the person wrote. A row still on the
-          // placeholder payload persists the computed variables before the
-          // first outbox claim, so a crash retry reuses them instead of
-          // recomputing.
-          if (parseStoredVariables(stored[0].variables) === null) {
-            const computed = await resolveSendVariables(step, current, null);
-            await sends.applyManaged(stored[0].id, {
-              variables: JSON.stringify(computed),
-            }, { actor: timer });
-          }
         }
-        const claim = (await sends.listWhere({ spaceId: current.spaceId, sourceKey: messageKey }))[0] ?? null;
+        const sendFilter = { spaceId: current.spaceId, sourceKey: messageKey };
+        let claim = (await sends.listWhere(sendFilter))[0] ?? null;
+        if (claim?.status === 'waiting-approval') {
+          // Freeze the approved payload before enqueue. A correction can
+          // land during personalization or between any two reads, so the
+          // state and placeholder must still match at the storage write.
+          const waiting = claim;
+          const ifWaiting = { status: 'waiting-approval' };
+          const queuedPatch = { status: 'queued', queuedAt: nowIso, decidedAt: nowIso };
+          if (parseStoredVariables(waiting.variables) === null) {
+            const computed = await resolveSendVariables(step, current, null);
+            claim = await sends.applyManaged(waiting.id, {
+              ...queuedPatch, variables: JSON.stringify(computed),
+            }, { actor: timer, ifMatches: { ...ifWaiting, variables: waiting.variables ?? null } });
+          } else {
+            claim = null;
+          }
+          // A successful correction changed the placeholder. Claim the
+          // waiting row without changing its variables. If another sweep
+          // already claimed it, recover its persisted payload below.
+          claim ??= await sends.applyManaged(waiting.id, queuedPatch, { actor: timer, ifMatches: ifWaiting });
+          claim ??= (await sends.listWhere(sendFilter))[0] ?? null;
+        }
         dueClaimed.add(`${current.spaceId} ${messageKey}`);
         if (!claim) {
           throw new AppError('Sequence send claim vanished before the outbox enqueue', {
@@ -1357,6 +1366,7 @@ export async function advanceSequences({
             details: { spaceId: current.spaceId },
           });
         }
+        if (claim.status !== 'queued' || claim.jobId) continue;
         const variables = await resolveSendVariables(step, current, claim.variables);
         let queued;
         try {
@@ -1395,12 +1405,11 @@ export async function advanceSequences({
         }
         const jobId = typeof queued?.jobId === 'string' ? queued.jobId : '';
         const jobState = typeof queued?.state === 'string' ? queued.state : '';
-        const variablesJson = JSON.stringify(variables);
         {
           const latest = (await sends.listWhere({ spaceId: current.spaceId, sourceKey: messageKey }))[0] ?? null;
-          if (latest && (latest.status === 'queued' || latest.status === 'waiting-approval')) {
+          if (latest?.status === 'queued') {
             await sends.applyManaged(latest.id, {
-              jobId, status: 'queued', queuedAt: nowIso, decidedAt: nowIso, variables: variablesJson,
+              jobId, queuedAt: nowIso, decidedAt: nowIso, variables: JSON.stringify(variables),
             }, { actor: timer });
           }
         }
@@ -1754,12 +1763,16 @@ export async function correctSequenceMessage({ modules, input, at }) {
     });
   }
   const atIso = checkInstant(at ?? new Date().toISOString(), 'at');
-  await sends.applyManaged(row.id, {
+  const send = await sends.applyManaged(row.id, {
     variables: JSON.stringify(raw),
     decidedAt: atIso,
-  }, { actor });
-  const reread = await sends.listWhere({ spaceId, sourceKey: messageKey });
-  return { send: reread[0] ?? null };
+  }, { actor, ifMatches: { status: 'waiting-approval' } });
+  if (!send) {
+    throw new AppError('The sequence message has already left approval', {
+      code: 'SEQUENCE_SEND_NOT_CORRECTABLE', status: 409,
+    });
+  }
+  return { send };
 }
 
 /** The longest do-not-contact reason a human reads in one line. */

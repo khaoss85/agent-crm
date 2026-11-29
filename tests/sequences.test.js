@@ -1828,3 +1828,91 @@ test('un messaggio corretto esce corretto e solo per quel destinatario (backlog:
     (error) => error.code === 'SEQUENCE_SEND_NOT_CORRECTABLE',
   );
 });
+
+test('la correzione durante la personalizzazione arriva solo al destinatario approvato', async (t) => {
+  const composed = compose();
+  t.after(() => composed.database.close());
+  const connectionKey = await activeConnection(composed);
+  const ops = sequenceOps(composed, connectionKey);
+  const sequenceSourceKey = 'seq:approval-race';
+  await createActiveSequence(ops, sequenceSourceKey);
+  await enroll(ops, connectionKey, sequenceSourceKey, 'c-guido', TO, { name: 'Guido', hour: '17:00' });
+  await enroll(ops, connectionKey, sequenceSourceKey, 'c-maria', TO_2, { name: 'Maria', hour: '18:00' });
+
+  const gated = await advance(composed, connectionKey, T0);
+  assert.equal(gated.waitingApproval, 2);
+  assert.equal(gated.advanced, 0);
+  const sends = composed.modules.get('sequence-send').service;
+  const waiting = await sends.listWhere({ spaceId: SPACE, sequenceSourceKey });
+  const guido = waiting.find((row) => row.messageKey.includes('c-guido'));
+  const maria = waiting.find((row) => row.messageKey.includes('c-maria'));
+  assert.ok(guido && maria);
+  assert.ok(waiting.every((row) => row.status === 'waiting-approval' && !row.jobId));
+  assert.equal(composed.api.state.sendCalls, 0);
+
+  const proposals = composed.modules.get('space-ai-proposal').service;
+  const [proposal] = await proposals.listWhere({ spaceId: SPACE, actionKey: guido.messageKey });
+  await proposals.applyManaged(proposal.id, {
+    status: 'approved', decidedBy: 'user:presti-owner', decidedAt: T0_LATER,
+  }, { actor: USER });
+
+  // The web request arrives after the worker reads the placeholder and
+  // before the AI returns its own text. It must win if it succeeds.
+  const variables = ['Guido, ti aspetto in reception alle 17:00.'];
+  let correction;
+  const approved = await advance(composed, connectionKey, T0_LATER, {
+    personalize: async () => {
+      correction = await ops.correctSequenceMessage({ spaceId: SPACE, messageKey: guido.messageKey, variables, actor: USER });
+      return ['Testo generato durante la correzione'];
+    },
+  });
+  assert.deepEqual(approved.sweepErrors, []);
+  assert.equal(approved.advanced, 1);
+  assert.deepEqual(JSON.parse(correction.send.variables), variables);
+
+  const queued = await sends.get(guido.id);
+  const untouched = await sends.get(maria.id);
+  assert.equal(untouched.status, 'waiting-approval');
+  assert.ok(!untouched.jobId);
+  const { worker } = workerKit(composed, () => T0_LATER);
+  worker.start();
+  t.after(() => worker.close());
+  assert.equal((await worker.run(queued.jobId))?.state, 'succeeded');
+  const bodies = composed.api.sentMessages();
+  assert.equal(bodies.length, 1);
+  assert.equal(bodies[0].to, TO.slice(1));
+  assert.deepEqual(bodies[0].template.components[0].parameters.map((entry) => entry.text), variables);
+});
+
+test('una correzione con una lettura obsoleta riceve 409 dopo la presa in carico', async (t) => {
+  const composed = compose();
+  t.after(() => composed.database.close());
+  const connectionKey = await activeConnection(composed);
+  const ops = sequenceOps(composed, connectionKey);
+  const sequenceSourceKey = 'seq:stale-correction';
+  await createActiveSequence(ops, sequenceSourceKey);
+  await enroll(ops, connectionKey, sequenceSourceKey, 'c-guido', TO, { name: 'Guido', hour: '17:00' });
+  await advance(composed, connectionKey, T0);
+  await decideProposal(composed, 'approved', T0_LATER);
+
+  const sends = composed.modules.get('sequence-send').service;
+  const [waiting] = await sends.listWhere({ spaceId: SPACE, sequenceSourceKey });
+  const applyManaged = sends.applyManaged.bind(sends);
+  // The correction has validated the waiting snapshot. Let the sweep take
+  // the send claim just before the correction reaches the database write.
+  t.mock.method(sends, 'applyManaged', async (id, patch, context) => {
+    if (context.actor.type === USER.type && context.actor.id === USER.id) {
+      const approved = await advance(composed, connectionKey, T0_LATER);
+      assert.deepEqual(approved.sweepErrors, []);
+      assert.equal(approved.advanced, 1);
+    }
+    return applyManaged(id, patch, context);
+  });
+  await assert.rejects(
+    () => ops.correctSequenceMessage({ spaceId: SPACE, messageKey: waiting.messageKey, variables: ['Correzione tardiva.'], actor: USER }),
+    (error) => error.status === 409 && error.code === 'SEQUENCE_SEND_NOT_CORRECTABLE',
+  );
+  const queued = await sends.get(waiting.id);
+  assert.equal(queued.status, 'queued');
+  assert.deepEqual(JSON.parse(queued.variables), ['Ciao Guido, ti ricordo la lezione di domani alle 17:00.']);
+});
