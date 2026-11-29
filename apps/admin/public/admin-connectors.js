@@ -116,7 +116,7 @@ export const CONNECTOR_CATALOG = Object.freeze([
     label: 'SMS',
     accountLabel: 'Numero mittente collegato',
     accountPlaceholder: '+39 333 1234567',
-    syncLines: Object.freeze(['Nuovi SMS in arrivo e in uscita']),
+    syncLines: Object.freeze(['Nuovi SMS ricevuti']),
     whatHappens: Object.freeze([
       'Colleghi il numero: i nuovi SMS entrano da soli nelle conversazioni.',
       'Gli SMS non hanno una cronologia da importare: parte tutto da qui.',
