@@ -508,7 +508,7 @@ test('assertProbe accepts the filled demo probes and rejects unknown screens', (
   assert.throws(() => assertProbe('connettori', {
     rows: channels, badges: channels, openers: channels, flows: channels - 1, unavailable: 0,
   }), /Collega buttons/);
-  assert.doesNotThrow(() => assertProbe('stato-sync', { ok: true }));
+  assert.doesNotThrow(() => assertProbe('stato-sync', { ok: true, count: '1 di 11 collegati' }));
   assert.doesNotThrow(() => assertProbe('spazi-accessi', {
     spaces: 3,
     here: 'Stai lavorando qui',

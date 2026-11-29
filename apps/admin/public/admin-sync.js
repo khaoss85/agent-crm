@@ -636,7 +636,7 @@ function channelPill(agg, nowMs, hasActive) {
  * the nine render after them with the catalog label, never in their place.
  * @param {any} activity the GET /api/connectors/activity payload, possibly null.
  * @param {number} [nowMs]
- * @param {{ profile?: unknown }} [options] the /api/profile payload, for the Collega routes
+ * @param {{ profile?: unknown, adapters?: unknown }} [options] profile and composed adapters for the Collega routes
  */
 export function syncChannelTable(activity, nowMs = Date.now(), { profile = null, adapters = null } = {}) {
   const entries = entriesOf(activity);
@@ -759,6 +759,11 @@ export function syncChannelTable(activity, nowMs = Date.now(), { profile = null,
     });
   }
   return rows;
+}
+
+/** @param {Array<{ connected: boolean }>} rows the rows of the Canali table */
+export function syncChannelCount(rows) {
+  return { connected: rows.filter((row) => row.connected).length, total: rows.length };
 }
 
 /**
@@ -1392,10 +1397,10 @@ export function createSyncView(deps) {
     // table lists below them. A linked outsider counts and so does its
     // place — «1 di 10» (review #647 P2); a row that is not active
     // (suspended, pending) keeps its pill but is not «collegato».
-    const shownConnected = rows.filter((row) => row.connected).length;
+    const { connected, total } = syncChannelCount(rows);
     const cardHead = el(doc, 'div', 'bo-sync-cardhead');
     cardHead.appendChild(el(doc, 'h3', undefined, 'Canali'));
-    cardHead.appendChild(el(doc, 'p', 'bo-sync-count', `${shownConnected} di ${rows.length} collegati`));
+    cardHead.appendChild(el(doc, 'p', 'bo-sync-count', `${connected} di ${total} collegati`));
     box.appendChild(cardHead);
     const wrap = el(doc, 'div', 'bo-sync-tablewrap');
     const table = doc.createElement('table');

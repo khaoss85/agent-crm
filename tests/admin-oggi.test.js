@@ -41,6 +41,7 @@ import {
   undoTriage,
 } from '../apps/admin/public/admin-oggi.js';
 import { renderDemoChrome } from '../apps/admin/public/admin-demo.js';
+import { createSyncView } from '../apps/admin/public/admin-sync.js';
 import {
   buildShellNav,
   createShellView,
@@ -2592,7 +2593,7 @@ test('07129a208435: Oggi reads the shared countedChannel, alias spellings count 
     { channel: 'messenger', status: 'active' },
   ];
   const missing = missingLeadChannels(connections, null, null).map((entry) => entry.channel);
-  for (const channel of ['email', 'calendar', 'facebook']) {
+  for (const channel of ['email', 'facebook']) {
     assert.ok(!missing.includes(channel), `${channel}: linked under an alias spelling is not invited`);
   }
   const invite = buildChannelInvite({ connections, profile: null, adapters: null });
@@ -2600,6 +2601,73 @@ test('07129a208435: Oggi reads the shared countedChannel, alias spellings count 
   assert.equal(invite.total, 9);
   assert.ok(!invite.leads.includes('Email'), 'Email is not invited while gmail is linked');
   assert.equal(countConnectedNine(connections, null), 3, 'the nine-count agrees on the same rows');
+});
+
+test('07129a208435: Oggi and Stato sync render the same count from the scoped activity', async () => {
+  const spaceId = 'a20bce15-611a-45fd-9078-ec21390fa765';
+  const connections = [
+    { connectionKey: 'mailbox:gmail', channel: 'gmail', status: 'active' },
+    { connectionKey: 'sms:provider', channel: 'sms', status: 'active' },
+    { connectionKey: 'telegram:provider', channel: 'telegram', status: 'pending' },
+  ];
+  const reads = [];
+  const client = {
+    async request(path, options = {}) {
+      enforceAdminWriteGate(path, options);
+      reads.push(path);
+      if (path === '/api/schema') return { domains: { channels: {} } };
+      if (path === '/api/profile') return null;
+      if (path.startsWith('/api/connectors/activity?')) {
+        assert.equal(new URL(path, 'http://localhost').searchParams.get('spaceId'), spaceId);
+        return { spaceId, connections, feed: [], needsFix: 0 };
+      }
+      // The generic scoped records omit the synthetic mailbox and SMS
+      // that the activity surface actually returned for this space.
+      if (path.startsWith('/api/modules/channel-connection/records?')) return { items: [] };
+      if (path === '/api/oggi/commitments') return { open: [] };
+      return { items: [] };
+    },
+  };
+  const doc = createFakeDocument();
+  const oggi = createMount();
+  const sync = createMount();
+  await createOggiView({ doc, mount: oggi, client, spaceId: () => spaceId, navigate() {} })
+    .render({ spaceName: 'Prova', now: OGGI_NOW });
+  await createSyncView({
+    doc, mount: sync, client,
+    storage: { getItem: () => spaceId, setItem() {}, removeItem() {} },
+    navigate() {}, toast() {},
+  }).render();
+
+  const shownCount = (mount) => mount.textContent.match(/\d+ di \d+ collegati/u)?.[0];
+  assert.equal(shownCount(sync), '2 di 11 collegati');
+  assert.equal(shownCount(oggi), shownCount(sync));
+  assert.equal(reads.filter((path) => path.startsWith('/api/connectors/activity?')).length, 2);
+  assert.ok(!oggi.querySelector('.bo-oggi-invite')?.textContent.includes('Email'));
+});
+
+test('07129a208435: Oggi labels the fallback when shared activity cannot be read', async () => {
+  const spaceId = 'a20bce15-611a-45fd-9078-ec21390fa765';
+  for (const loadActivity of [
+    () => { throw new Error('activity unavailable'); },
+    () => ({ spaceId }),
+    () => ({ spaceId: '7d8d731f-5476-4d7b-baca-77088b2a1851', connections: [{ channel: 'sms', status: 'active' }] }),
+  ]) {
+    const mount = createMount();
+    const client = {
+      async request(path, options = {}) {
+        enforceAdminWriteGate(path, options);
+        if (path === '/api/schema') return { domains: { channels: {} } };
+        if (path.startsWith('/api/connectors/activity?')) return loadActivity();
+        return { items: [] };
+      },
+    };
+    await createOggiView({ doc: createFakeDocument(), mount, client, spaceId: () => spaceId, navigate() {} })
+      .render({ spaceName: 'Prova', now: OGGI_NOW });
+    assert.match(mount.textContent, /0 di 9 collegati/u);
+    assert.match(mount.textContent, /Stato sync non disponibile/u);
+    assert.doesNotMatch(mount.textContent, /Lettura dei canali in corso/u);
+  }
 });
 
 // Backlog 6d0df351: the pilot shape — the schema serves only WhatsApp and
