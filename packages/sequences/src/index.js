@@ -532,7 +532,7 @@ export function createSequencesPackage(options = {}) {
         input: [
           { name: 'spaceId', type: 'string', hint: 'The Accordo space id.' },
           { name: 'messageKey', type: 'string', hint: 'The waiting-approval message key.' },
-          { name: 'variables', type: 'string', hint: 'The corrected template variables, one per step variable.' },
+          { name: 'variables', type: 'json', hint: 'A JSON array of corrected strings, one per step variable.' },
         ],
         create(runtime) {
           return async (request) => correctSequenceMessage({ modules: runtime.modules, input: request ?? {}, at: nowIso() });

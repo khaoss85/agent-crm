@@ -811,6 +811,8 @@ test('il pacchetto dichiara il contratto richiesto', async () => {
   assert.equal(v1.packageContract, 1);
   const v2 = createSequencesPackage({ packageContract: 2 });
   assert.equal(v2.packageContract, 2);
+  const correction = v2.operations.find((operation) => operation.name === 'correct-sequence-message');
+  assert.equal(correction?.input.find((field) => field.name === 'variables')?.type, 'json');
 });
 
 test('pausa e riattivazione restano nello spazio', async (t) => {

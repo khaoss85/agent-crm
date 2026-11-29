@@ -237,14 +237,14 @@
       "dir": "sequences",
       "graph": "contract1",
       "version": 3,
-      "fingerprint": "3b1519f07c1f203fcd7d9dfe8f83cd76ec3df06dbb1937f2ca08bf85dd6070e9"
+      "fingerprint": "71df2aeba141bc8334d859c34ff3607c8a5b9d3c6080a9cde3a23c72422210e8"
     },
     {
       "name": "sequences",
       "dir": "sequences",
       "graph": "contract2",
       "version": 3,
-      "fingerprint": "ed4de1b41f4922bf78b3b33eedec8c7fa98a63fef0d46215169db1719dbed08b"
+      "fingerprint": "1cd0888968ecd947e57b654852fde3cf36b424285002d320037a49d164d81756"
     },
     {
       "name": "service",
