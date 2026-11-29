@@ -1911,6 +1911,10 @@ select.bo-spazi-input { flex: none; }
 .cal-form-pop { max-height: calc(100vh - 24px); overflow-y: auto; box-sizing: border-box; }
 /* backlog:3582d91635cb: the homonym hint beside a suggested customer. */
 .cal-customer-hint { font-weight: 400; color: var(--muted); }
+/* backlog:1e3393038b8b: search results and errors scroll inside the same
+ * space so an async answer cannot move the rest of the form. */
+.cal-customer-results { flex: 0 0 100%; min-width: 0; height: 3.25rem; overflow-y: auto; overflow-wrap: anywhere; }
+.cal-customer-results .empty { margin: 0; padding: 4px; }
 .cal-form .cal-field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 90px; min-width: 0; }
 .cal-form .cal-field-wide { flex-basis: 100%; }
 .cal-field-label { font-size: 12px; font-weight: 700; color: var(--muted); }
