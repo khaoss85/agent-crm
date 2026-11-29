@@ -14,7 +14,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createFixtureChannelAdapter } from '../packages/channels/src/fixture.js';
+import { createFixtureChannelAdapter, fixtureEventBody } from '../packages/channels/src/fixture.js';
+import { createChannelsPackage } from '../packages/channels/src/index.js';
 import { createChannelsHarness } from './helpers/channels-harness.js';
 
 const SPACE = 'presti-sync-pulled';
@@ -36,9 +37,10 @@ function setup(options = {}) {
     secretRef: SECRET_REF,
     secretValue: SECRET,
     tenantId: 'channel-pulled-kit',
+    nowMs: () => Date.parse('2026-11-18T03:50:00.000Z'),
     ...(options.calendarReads === undefined ? {} : { calendarReads: options.calendarReads }),
   });
-  return { harness, api };
+  return { harness, calendarAdapter };
 }
 
 async function registeredCalendar(harness, space = SPACE) {
@@ -85,6 +87,78 @@ test('8d976add: una chiave diversa non attribuisce pull altrui', async (t) => {
   assert.equal(entry.inbox.pulled, 0, 'zero misurato, mai inventato');
   assert.equal(entry.inbox.lastPulledAt, null);
   assert.equal(entry.direction, null, 'senza pull la direzione resta ignota');
+});
+
+test('8d976add: un pull più recente dell’inbox aggiorna lastActivityAt', async (t) => {
+  let key = null;
+  const { harness } = setup({
+    calendarReads: () => [{ connectionKey: key, received: 2, lastReceivedAt: PULLED_AT }],
+  });
+  t.after(() => harness.close());
+  key = await registeredCalendar(harness);
+  const inbox = await harness.register(SPACE, {
+    channel: 'whatsapp', account: '+390212345678', adapter: 'fixture-channel', adapterVersion: 1, secretRef: SECRET_REF,
+  });
+  await harness.activate(SPACE, inbox.connection.sourceKey);
+  const rawBody = fixtureEventBody({ id: 'evt-8d976add-older', subject: 'chat-8d976add', seq: 1 });
+  const receipt = await harness.ingest(SPACE, {
+    connectionKey: inbox.connection.sourceKey, rawBody, headers: harness.faults.sign(rawBody),
+  });
+  assert.equal(receipt.effect, 'applied');
+  const activity = await harness.ops.readSyncActivity({ spaceId: SPACE });
+  assert.equal(activity.feed[0].at, '2026-11-18T03:50:00.000Z');
+  assert.equal(activity.lastActivityAt, PULLED_AT);
+});
+
+test('8d976add: calendarReads risolve un thenable con il conteggio reale', async (t) => {
+  let key = null;
+  const { harness } = setup({
+    calendarReads: () => ({
+      then(resolve) { resolve([{ connectionKey: key, received: 2, lastReceivedAt: PULLED_AT }]); },
+    }),
+  });
+  t.after(() => harness.close());
+  key = await registeredCalendar(harness);
+  const activity = await harness.ops.readSyncActivity({ spaceId: SPACE });
+  assert.equal(activity.connections[0].inbox.pulled, 2);
+});
+
+test('8d976add: il rifiuto asincrono del tally lascia disponibile la lettura', async (t) => {
+  const { harness } = setup({
+    calendarReads: async () => { throw new Error('downstream guasto'); },
+  });
+  t.after(() => harness.close());
+  await registeredCalendar(harness);
+  const activity = await harness.ops.readSyncActivity({ spaceId: SPACE });
+  assert.equal(activity.connections[0].inbox.pulled, 0);
+  assert.equal(activity.lastActivityAt, null);
+});
+
+test('8d976add: l’operazione composta riceve il tally configurato dal deployment', async (t) => {
+  const { harness, calendarAdapter } = setup();
+  t.after(() => harness.close());
+  const key = await registeredCalendar(harness);
+  const pkg = createChannelsPackage({
+    channelAdapters: [calendarAdapter],
+    calendarReads: async () => [{ connectionKey: key, received: 2, lastReceivedAt: PULLED_AT }],
+  });
+  const read = pkg.operations.find((operation) => operation.appMethod === 'readSyncActivity');
+  assert.ok(read);
+  const activity = await read.create(harness.internals)({ spaceId: SPACE });
+  assert.equal(activity.connections[0].inbox.pulled, 2);
+  assert.equal(activity.lastActivityAt, PULLED_AT);
+});
+
+test('8d976add: un poll a zero eventi non crea attività recente', async (t) => {
+  let key = null;
+  const { harness } = setup({
+    calendarReads: () => [{ connectionKey: key, received: 0, lastReceivedAt: PULLED_AT }],
+  });
+  t.after(() => harness.close());
+  key = await registeredCalendar(harness);
+  const activity = harness.ops.readSyncActivity({ spaceId: SPACE });
+  assert.equal(activity.connections[0].inbox.lastPulledAt, null);
+  assert.equal(activity.lastActivityAt, null);
 });
 
 test('8d976add: senza capability i tally restano solo-inbox', async (t) => {
