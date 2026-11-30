@@ -50,7 +50,9 @@ import { inspectionFingerprint } from '../../packages/core/src/solution-plan.js'
 
 /** Bounds. An oversized fixture fails as an explained refusal, never as a hang. */
 export const MAX_FIXTURE_FILES = 6_000;
-export const MAX_FIXTURE_BYTES = 64 * 1024 * 1024;
+// Current tracked sources and browser evidence exceed 64 MiB. Leave room
+// for repository growth while still hashing every file in the fixture.
+export const MAX_FIXTURE_BYTES = 80 * 1024 * 1024;
 
 /**
  * Real, shipped domains — not fixture-only inventions. A fixture composed of packages
