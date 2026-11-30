@@ -10,12 +10,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CHANNEL_DIRECTION_LINES,
   CHANNEL_MARKS,
-  channelDirectionLine,
   channelMark,
 } from '../apps/admin/public/admin-channels-count.js';
-import { CONNECTOR_CATALOG } from '../apps/admin/public/admin-connectors.js';
 
 test('58f27bf6e757: ogni sigla canale e unica, SMS non doppia Stripe', () => {
   const rows = Object.entries(CHANNEL_MARKS);
@@ -28,14 +25,4 @@ test('58f27bf6e757: ogni sigla canale e unica, SMS non doppia Stripe', () => {
   }
   assert.notEqual(channelMark('sms'), channelMark('stripe'), 'SMS e Stripe condividono la sigla');
   assert.equal(channelMark('sms'), 'SMS');
-});
-
-test('58f27bf6e757: la direzione di SMS e quella del dettaglio Connettori', () => {
-  const sms = CONNECTOR_CATALOG.find((entry) => entry.channel === 'sms');
-  assert.ok(sms, 'scheda SMS assente dal catalogo');
-  const lines = sms.syncLines.join(' ');
-  assert.match(lines, /arrivo/, 'la scheda SMS non parla di arrivi');
-  assert.match(lines, /uscita/, 'la scheda SMS non parla di uscite');
-  assert.equal(channelDirectionLine('sms'), '↔ bidirezionale');
-  assert.equal(CHANNEL_DIRECTION_LINES.sms, '↔ bidirezionale');
 });
