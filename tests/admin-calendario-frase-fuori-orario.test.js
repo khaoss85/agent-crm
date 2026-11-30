@@ -93,6 +93,24 @@ test('a free timed 19:00 proposes zero slots with an out-of-hours note, never da
   assert.ok(button(mount, 'Annulla'), 'the draft can still be closed');
 });
 
+test("a free timed draft crossing 18:00 gets the out-of-hours note and empty form hours", async () => {
+  const startsAt = "2026-11-12T16:45:00.000Z";
+  const endsAt = "2026-11-12T17:30:00.000Z";
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const client = phraseClient({
+    draft: { ...DRAFT_19, startsAt, endsAt, durationMinutes: 45 },
+    slots: [{ startsAt, endsAt }],
+  });
+  const view = createCalendarioView({ searchDelayMs: 0, doc, mount, client, now: NOW });
+  await askPhrase(view, mount, "giovedì alle 17:45 per 45 minuti con Guido");
+
+  assert.deepEqual(slotRows(mount), []);
+  assert.ok(mount.textContent.includes("fuori dall'orario mostrato (09:00–18:00)"));
+  assert.equal(field(mount, "start").value, "");
+  assert.equal(field(mount, "end").value, "");
+});
+
 test('a held timed 19:00 still proposes the free afternoon with «già occupato» (backlog:913c61ec)', async () => {
   const doc = createFakeDocument();
   const mount = createMount();

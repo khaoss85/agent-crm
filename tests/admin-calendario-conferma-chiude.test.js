@@ -1,7 +1,7 @@
 // @ts-check
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCalendarioView } from '../apps/admin/public/admin-calendario.js';
+import { calendarRefusalText, createCalendarioView } from '../apps/admin/public/admin-calendario.js';
 import { createFakeDocument, createMount } from './helpers/fake-dom.js';
 import { enforceAdminWriteGate } from './helpers/admin-strict-client.js';
 
@@ -11,8 +11,8 @@ import { enforceAdminWriteGate } from './helpers/admin-strict-client.js';
  * aperto anche uscendo e tornando nel Calendario, la seconda apertura aveva
  * giorno e ora vuoti e «Mancano dei dati: servizio» restava dopo la scelta.
  * Come Google Calendar: la Conferma chiude il pannello e il nuovo blocco si
- * vede evidenziato; ogni apertura propone giorno e ora; la nota sparisce
- * appena il dato c'è.
+ * vede evidenziato; ogni apertura propone giorno e ora; la nota resta
+ * finché manca un dato e sparisce solo con l'ultimo (backlog:1e3393038b8b).
  */
 
 const CATALOG = {
@@ -44,7 +44,7 @@ function customersOf(items) {
   };
 }
 
-function stubClient({ customers = [], phrase = null, slots = [] } = {}) {
+function stubClient({ customers = [], phrase = null, slots = [], failConfirmWith = null } = {}) {
   const calls = [];
   let extra = [];
   return {
@@ -78,6 +78,7 @@ function stubClient({ customers = [], phrase = null, slots = [] } = {}) {
         return { decision: 'confirm-required', draft: body, spaceId: 'locale', permission: 'book-appointments' };
       }
       if (path === '/api/appointments/confirm') {
+        if (failConfirmWith) throw failConfirmWith;
         const body = payload({ body: options.body });
         const appointment = { ...body, id: 'b1', status: 'booked' };
         extra = [appointment];
@@ -201,10 +202,10 @@ test('ogni apertura propone giorno e ora: oggi 09:00–09:30 senza slot cliccato
   assert.equal(byName(mount).end.value, '09:30');
 });
 
-test('il messaggio di dato mancante sparisce appena il dato c’è', async () => {
+test('il messaggio di dato mancante resta finché manca un dato (backlog:1e3393038b8b)', async () => {
   const doc = createFakeDocument();
   const mount = createMount();
-  const client = stubClient();
+  const client = stubClient({ customers: [{ resource: 'contact', id: 'c1', name: 'Ada' }] });
   const view = createCalendarioView({ searchDelayMs: 0, doc, mount, client, now: () => new Date('2026-10-21T06:00:00Z') });
   await view.render();
   await settle();
@@ -216,8 +217,50 @@ test('il messaggio di dato mancante sparisce appena il dato c’è', async () =>
   const form = byName(mount);
   form.serviceKey.value = 'taglio';
   form.serviceKey.dispatch('change');
-  assert.ok(!texts(mount, 'p').some((text) => text.includes('Mancano dei dati')), 'choosing the service clears the note at once');
+  assert.ok(texts(mount, 'p').some((text) => text.includes('Mancano dei dati')), 'the note stays while data is still missing');
+  assert.ok(!texts(mount, 'p').some((text) => text.includes('servizio')), 'the note no longer names the chosen service');
+  form.teamMemberId.value = 'marco';
+  form.teamMemberId.dispatch('input');
+  form.teamMemberId.dispatch('change');
+  assert.ok(texts(mount, 'p').some((text) => text.includes('Mancano dei dati')), 'the note stays while the customer is missing');
+  await pickCustomerByName(mount, 'Ada');
+  assert.ok(!texts(mount, 'p').some((text) => text.includes('Mancano dei dati')), 'the note goes once the last datum is in');
+});
+
+test('Conferma rifiutata 409: il pannello dice in italiano cosa occupa lo slot (backlog:5ddc73c3ba6e)', async () => {
+  // Live 18/11: una Conferma su uno slot davvero occupato rispose 409 con
+  // «Riprova più tardi». Ora il conflitto vero nomina il blocco in italiano
+  // (stessa frase del server pilota), solo l'ignoto resta sul generico.
+  assert.match(calendarRefusalText({ code: 'APPOINTMENTS_LOG_CONFLICT', status: 409 }) ?? '', /prenotazione con questi riferimenti/);
+  assert.equal(calendarRefusalText({ code: 'APPOINTMENTS_SOMETHING_ELSE', status: 409 }), null);
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const conflict = Object.assign(new Error('log conflict'), { code: 'APPOINTMENTS_LOG_CONFLICT', status: 409 });
+  const client = stubClient({ customers: [{ resource: 'contact', id: 'c1', name: 'Ada' }], failConfirmWith: conflict });
+  const view = createCalendarioView({ searchDelayMs: 0, doc, mount, client, now: () => new Date('2026-10-21T06:00:00Z') });
+  await view.render();
+  await settle(14);
+  await openWeek(mount);
+  openManual(mount);
+  await pickCustomerByName(mount, 'Ada');
+  const form = byName(mount);
   form.teamMemberId.value = 'marco';
   form.teamMemberId.dispatch('change');
-  assert.ok(!texts(mount, 'p').some((text) => text.includes('Mancano dei dati')), 'the note stays gone while filling the form');
+  form.serviceKey.value = 'taglio';
+  form.serviceKey.dispatch('change');
+  form.price.value = '45.00';
+  form.date.value = '2026-10-22';
+  form.start.value = '18:00';
+  form.end.value = '18:30';
+  mount.querySelector('.cal-manual').findAll('button').find((node) => node.textContent === 'Conferma').dispatch('click');
+  await settle(12);
+  assert.equal(client.calls.filter((call) => call.path === '/api/appointments/confirm').length, 1);
+  assert.ok(
+    texts(mount, 'p').some((text) => text.includes('prenotazione con questi riferimenti')),
+    'the 409 names the block in Italian beside the form',
+  );
+  assert.ok(
+    !mount.textContent.includes('Riprova più tardi'),
+    'no generic retry-later anywhere on the refused booking',
+  );
 });

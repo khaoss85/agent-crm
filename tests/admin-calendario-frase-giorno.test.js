@@ -25,7 +25,7 @@ const ROSTER = [
   { subject: 'google|sara', displayName: 'Sara', email: 'sara@example.com', role: 'member' },
 ];
 
-function dayClient() {
+function dayClient(durationMinutes = DRAFT.durationMinutes) {
   const calls = [];
   return {
     calls,
@@ -33,7 +33,7 @@ function dayClient() {
       enforceAdminWriteGate(path, options);
       const method = options.method ?? 'GET';
       calls.push({ path, method });
-      if (path === '/api/appointments/phrase' && method === 'POST') return { draft: { ...DRAFT }, dryRun: false, spaceId: 'presti' };
+      if (path === '/api/appointments/phrase' && method === 'POST') return { draft: { ...DRAFT, durationMinutes }, dryRun: false, spaceId: 'presti' };
       if (path === '/api/spine/memberships') return { items: ROSTER };
       if (path === '/api/profile') return { member: null, connections: { available: false, items: [] } };
       if (path.startsWith('/api/appointments/team-week')) {
@@ -63,27 +63,33 @@ const flush = async (rounds = 20) => {
 const slotRows = (mount) => (mount.querySelector('.cal-slots')?.findAll('span') ?? []).map((node) => node.textContent);
 const ghosts = (mount) => mount.findAll('button').filter((node) => node.textContent.startsWith('✦ Proposta'));
 
-test('«30 minuti con Guido giovedì»: nessun slot tra 18:00 e 09:00 (backlog:0a57d7b520ef)', async () => {
-  const doc = createFakeDocument();
-  const mount = createMount();
-  const client = dayClient();
-  const view = createCalendarioView({ searchDelayMs: 0, doc, mount, client, now: NOW });
-  await view.render();
-  await flush();
-  mount.querySelector('textarea[name="phrase"]').value = 'trova 30 minuti con Guido giovedì';
-  mount.findAll('button').find((node) => node.textContent === 'Trova slot liberi').dispatch('click');
-  await flush();
+for (const minutes of [30, 45]) {
+  test(`«${minutes} minuti con Guido giovedì»: nessuno slot esce dalla griglia 09:00–18:00 (backlog:0a57d7b520ef)`, async () => {
+    const doc = createFakeDocument();
+    const mount = createMount();
+    const client = dayClient(minutes);
+    const view = createCalendarioView({ searchDelayMs: 0, doc, mount, client, now: NOW });
+    await view.render();
+    await flush();
+    mount.querySelector('textarea[name="phrase"]').value = `trova ${minutes} minuti con Guido giovedì`;
+    mount.findAll('button').find((node) => node.textContent === 'Trova slot liberi').dispatch('click');
+    await flush();
 
-  const rows = slotRows(mount);
-  assert.ok(rows.length > 0, 'il giorno libero propone slot');
-  assert.ok(
-    rows.every((row) => /· (09|10|11|12|13|14|15|16|17):/.test(row)),
-    `solo ore 09:00–18:00 Roma: ${rows.join(' | ')}`,
-  );
-  assert.ok(!mount.textContent.includes('00:00'), 'nessuna proposta di mezzanotte');
-  assert.ok(!mount.textContent.includes("fuori dall'orario mostrato"), 'nessuna riga fuori orario sotto la griglia');
-  assert.ok(
-    ghosts(mount).every((node) => /✦ Proposta (09|10|11|12|13|14|15|16|17):/.test(node.textContent)),
-    'i fantasmi stanno nella griglia',
-  );
-});
+    const rows = slotRows(mount);
+    assert.ok(rows.length > 0, 'il giorno libero propone slot');
+    assert.ok(
+      rows.every((row) => /· (09|10|11|12|13|14|15|16|17):/.test(row)),
+      `solo ore 09:00–18:00 Roma: ${rows.join(' | ')}`,
+    );
+    assert.ok(!mount.textContent.includes('00:00'), 'nessuna proposta di mezzanotte');
+    assert.ok(
+      rows.every((row) => /–(?:(?:09|1[0-7]):[0-5][0-9]|18:00)$/.test(row)),
+      `anche la fine di ogni slot resta nella griglia: ${rows.join(" | ")}`,
+    );
+    assert.ok(!mount.textContent.includes("fuori dall'orario mostrato"), 'nessuna riga fuori orario sotto la griglia');
+    assert.ok(
+      ghosts(mount).every((node) => /✦ Proposta (09|10|11|12|13|14|15|16|17):/.test(node.textContent)),
+      'i fantasmi stanno nella griglia',
+    );
+  });
+}
