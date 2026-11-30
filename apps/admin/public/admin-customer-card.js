@@ -4,10 +4,10 @@ import { elFor, uiAddOption, uiBusy, uiIcon, uiMarkBusy, uiSkeleton } from './ad
 import { apiErrorToFormErrors, customerInitials, formatAmount, humanReadError, humanWriteError, isNotComposedFailure, logWriteFailure, pendingRequestId, readBackPending } from './admin-core.js';
 import { activityReceived, channelState, countedChannel, identitySyncText } from './admin-channels-count.js';
 import { directionOf, matchConnections } from './admin-connectors.js';
-import { readProfile } from './admin-profilo.js';
+import { readCachedProfile, readProfile } from './admin-profilo.js';
 import { bindAdminMutations } from './admin-submission.js';
 import { SYNC_LABELS, auditActorLabel, authorName, offerCreatorLabel, OFFER_AUDIT_LIMIT, isTechnicalMemberText, italianDateTime, offerStageLabel, offerStateLabel, personOf, plural, readableName, stageMoveLabels, stageMoveOf, teamPeople, upperFirst } from './admin-labels.js';
-import { openOfferPanel, offerShareMessage, offerShareShortLabel, offerShareUrl } from './admin-offer-panel.js';
+import { openOfferPanel, offerShareMessage, offerShareShortLabel, offerShareUrl, OFFER_SHARE_LIVE_LINK_LOST } from './admin-offer-panel.js';
 import { openAppointmentPanel } from './admin-appointment-panel.js';
 import { mergeHandoffIntoDraft } from './admin-composer-handoff.js';
 import { knownNumbers, openCallNumberPanel } from './admin-call-number.js';
@@ -1113,11 +1113,14 @@ const NOTE_TOO_LONG = `La nota è troppo lunga: al massimo ${NOTE_MAX} caratteri
 
 /**
  * Device dictation for the post-call voice note (voce 5036bc435465): the
- * browser's own speech recognition transcribes on the device, so no audio
- * ever leaves the phone. Answers null (like the probe) where the browser
- * has no recognition; otherwise a `{ stop }` handle delivering said text
- * to `hooks.onText` and the end to `hooks.onEnd`.
- * @param {any} docNode @param {{ onText?: (text: string) => void, onEnd?: () => void, probe?: boolean }} [hooks]
+ * browser's own speech recognition (voce 8f1dbd7a3c5e: the Web Speech API
+ * sends the audio to the browser's recognition service for transcription,
+ * so the panel privacy line says so). Answers null (like the probe) where
+ * the browser has no recognition; otherwise a `{ stop }` handle delivering
+ * said text to `hooks.onText`, recognition errors to `hooks.onError`
+ * ('denied' for a refused microphone, 'unavailable' where no microphone
+ * can be opened) and the end to `hooks.onEnd`.
+ * @param {any} docNode @param {{ onText?: (text: string) => void, onEnd?: () => void, onError?: (kind: string) => void, probe?: boolean }} [hooks]
  */
 export function defaultDeviceDictate(docNode, hooks = {}) {
   const view = docNode?.defaultView ?? null;
@@ -1148,7 +1151,14 @@ export function defaultDeviceDictate(docNode, hooks = {}) {
     }
   };
   instance.onend = () => hooks?.onEnd?.();
-  instance.onerror = () => hooks?.onEnd?.();
+  instance.onerror = (event) => {
+    // Voce 8f1dbd7a3c5e: a refused microphone is not a silent stop — the
+    // panel must say the microphone is blocked and how to go on.
+    const code = typeof event?.error === 'string' ? event.error : '';
+    if (code === 'not-allowed' || code === 'service-not-allowed') hooks?.onError?.('denied');
+    else if (code === 'audio-capture') hooks?.onError?.('unavailable');
+    hooks?.onEnd?.();
+  };
   try {
     instance.start();
   } catch {
@@ -1476,7 +1486,7 @@ export function createCustomerCardView(deps) {
       }
     };
     const promise = Promise.all([
-      readProfile(client, (_label, status) => warn('profile', { code: 'PROFILE_UNREADABLE', status })),
+      readCachedProfile(client, (_label, status) => warn('profile', { code: 'PROFILE_UNREADABLE', status })),
       client.request(`/api/connectors?spaceId=${encodeURIComponent(spaceId)}`)
         .then((sync) => (Array.isArray(sync?.connectors) ? sync.connectors : []), (error) => {
           warn('channels', error);
@@ -2666,7 +2676,10 @@ export function createCustomerCardView(deps) {
     // Voce a935af6a6d19: Email also reads the space profile's Gmail link
     // (`GET /api/profile`, served by the pilot). An unreadable profile
     // resolves to null and changes nothing — the channel connections
-    // decide alone, like before.
+    // decide alone, like before. A fresh read per opening, never the kept
+    // one: each opening's own read is its load token, so a second opening
+    // while the first loads supersedes it instead of sharing its answer
+    // (backlog:30f7ce51c87a exception, test 8ce25b0f445f).
     readProfile(client).then((profile) => {
       if (generation !== composerGeneration) return;
       client.request(`/api/connectors?spaceId=${encodeURIComponent(spaceId)}`).then(
@@ -3916,14 +3929,42 @@ export function createCustomerCardView(deps) {
       row.appendChild(el('span', undefined, value));
       box.appendChild(row);
     };
+    // backlog:06457e5c9717: an empty field is hidden or invites the add —
+    // never a bare «non disponibile». The edit path below opens the same
+    // Dettagli form, with the cursor in the email field.
+    const contact = profile?.identity?.contact ?? null;
+    const canEdit = editCtx && card?.subject?.resource === 'contact'
+      && contact && typeof contact.id === 'string' && contact.id !== '';
+    // Dan 06/11: Annulla puts this card back as it was — no reload of the
+    // whole scheda (it used to blank for seconds and jump to the top).
+    const restore = () => {
+      while (box.firstChild) box.removeChild(box.firstChild);
+      details(box, card, profile, editCtx, profileError);
+    };
+    const openForm = (focusName) => {
+      // backlog:26afd13657c5: il form aperto non mostra la conferma
+      // del salvataggio di prima — niente riga vecchia sotto i campi.
+      detailsSavedKey = null;
+      renderDetailsForm(box, card, contact, editCtx, restore);
+      // backlog:fe9be5f0af4a: the cursor in the field, at the end.
+      focusAtEnd(box.querySelector(`input[name="${focusName}"]`));
+    };
     fact('Nome', card?.name ?? '—');
     if (shownCompanyName(card)) fact('Azienda', shownCompanyName(card));
-    fact('Email', card?.email ?? 'non disponibile');
-    // Voce 1a066ddfe42a: plain Italian empty states; the English card reasons
-    // stay in the API response, never on screen.
-    fact('Telefono', card?.phone?.available === true && card.phone.value
-      ? String(card.phone.value)
-      : 'Nessun telefono collegato');
+    if (typeof card?.email === 'string' && card.email.trim() !== '') {
+      fact('Email', card.email);
+    } else if (canEdit) {
+      const row = el('p', 'bo-scheda-fact');
+      row.appendChild(el('span', 'bo-scheda-fact-label', 'Email'));
+      const add = el('button', 'bo-campo-value is-empty', 'Aggiungi');
+      add.setAttribute('type', 'button');
+      add.setAttribute('aria-label', 'Aggiungi Email');
+      add.addEventListener('click', () => openForm('email'));
+      row.appendChild(add);
+      box.appendChild(row);
+    }
+    const phone = card?.phone?.available === true && card.phone.value ? String(card.phone.value) : '';
+    if (phone.trim() !== '') fact('Telefono', phone);
     fact('Stato', statusLabel(card?.status?.value));
     // Voce 1a066ddfe42a, P2 di review: «nessuna attività» è definitivo solo a
     // prove complete (le tre sezioni leggibili con conteggio esatto a zero),
@@ -3949,7 +3990,6 @@ export function createCustomerCardView(deps) {
     }
     // Voce 714433c2: Modifica opens the in-place form below. Company
     // records have no update path yet, so a company scheda shows no button.
-    const contact = profile?.identity?.contact ?? null;
     // backlog:26afd13657c5: la conferma del salvataggio sta nei Dettagli,
     // sopra il bottone — vicina alla card salvata, non solo nel toast.
     if (detailsSavedKey !== null && editCtx
@@ -3958,27 +3998,13 @@ export function createCustomerCardView(deps) {
       saved.setAttribute('role', 'status');
       box.appendChild(saved);
     }
-    if (editCtx && card?.subject?.resource === 'contact'
-      && contact && typeof contact.id === 'string' && contact.id !== '') {
+    if (canEdit) {
       // backlog:4cfa30c164ca: a natural-width button like the other
       // secondary voices — never stretched full-width by the card column.
       const edit = el('button', 'bo-scheda-details-edit', 'Modifica');
       edit.setAttribute('type', 'button');
       edit.setAttribute('data-action', 'edit-details');
-      // Dan 06/11: Annulla puts this card back as it was — no reload of the
-      // whole scheda (it used to blank for seconds and jump to the top).
-      const restore = () => {
-        while (box.firstChild) box.removeChild(box.firstChild);
-        details(box, card, profile, editCtx, profileError);
-      };
-      edit.addEventListener('click', () => {
-        // backlog:26afd13657c5: il form aperto non mostra la conferma
-        // del salvataggio di prima — niente riga vecchia sotto i campi.
-        detailsSavedKey = null;
-        renderDetailsForm(box, card, contact, editCtx, restore);
-        // backlog:fe9be5f0af4a: the cursor in the first field, at the end.
-        focusAtEnd(box.querySelector('input[name="firstName"]'));
-      });
+      edit.addEventListener('click', () => openForm('firstName'));
       box.appendChild(edit);
       if (pendingDrafts && pendingDrafts.details) {
         const typed = pendingDrafts.details;
@@ -4907,23 +4933,22 @@ export function createCustomerCardView(deps) {
       const ordered = orderedRows();
       const visible = ordered.slice(0, timelineShown);
       if (ordered.length === 0) {
-        // Voce 59def6cb805d (C27): the exact empty state of the prototype,
-        // never a technical sentence.
+        // backlog:06457e5c9717: the empty state names no button that may not
+        // exist and no «qui sotto» — the note field is below, but the words
+        // must not point at it.
         if (channelFilter === 'note') {
           list.appendChild(el('p', 'bo-scheda-empty-title', 'Nessuna nota qui'));
-          list.appendChild(el('p', 'bo-muted', 'Scrivi una nota qui sotto: resta nella cronologia del cliente.'));
+          list.appendChild(el('p', 'bo-muted', 'Usa il campo nota per aggiungerne una: resta nella cronologia del cliente.'));
           return;
         }
-        // backlog:82235e46e3e9: the field below writes a note, not a
-        // message: the empty state names the right tool for each.
         if (channelFilter === 'all') {
           if (movesPending) return;
           list.appendChild(el('p', 'bo-scheda-empty-title', 'Ancora nessun contatto'));
-          list.appendChild(el('p', 'bo-muted', 'Scrivigli con «WhatsApp» o «Email», oppure aggiungi una nota qui sotto.'));
+          list.appendChild(el('p', 'bo-muted', 'Le conversazioni e le note del cliente compariranno qui.'));
           return;
         }
         list.appendChild(el('p', 'bo-scheda-empty-title', 'Nessun messaggio su questo canale'));
-        list.appendChild(el('p', 'bo-muted', 'Prova un altro canale, oppure scrivigli con «WhatsApp» o «Email».'));
+        list.appendChild(el('p', 'bo-muted', 'Prova a scegliere un altro canale.'));
         return;
       }
       const todayKey = romeDayKey(Date.now());
@@ -5265,6 +5290,17 @@ export function createCustomerCardView(deps) {
       noteButton.setAttribute('type', 'button');
       noteButton.setAttribute('data-action', 'add-note');
       const noteError = el('small', 'field-error', '');
+      // backlog:06457e5c9717: the count near the limit — it shows while the
+      // last 100 characters are being written (or past it), and the too-long
+      // error clears as soon as the text is valid again.
+      const NOTE_COUNT_WARN_AT = NOTE_MAX - 100;
+      const noteCount = el('small', 'bo-scheda-note-count', '');
+      const paintNoteCount = () => {
+        const length = String(noteInput.value ?? '').trim().length;
+        noteCount.textContent = length >= NOTE_COUNT_WARN_AT ? `${length}/${NOTE_MAX} caratteri` : '';
+        if (length <= NOTE_MAX && noteError.textContent === NOTE_TOO_LONG) noteError.textContent = '';
+      };
+      noteInput.addEventListener('input', paintNoteCount);
       const addNote = () => uiBusy(noteButton, 'Salvo…', async () => {
         // Review #793 (P2): the guard is the view's, not this form's — a
         // repaint while the note is saving (the roster arriving) rebuilds
@@ -5319,19 +5355,23 @@ export function createCustomerCardView(deps) {
       noteForm.appendChild(noteInput);
       noteForm.appendChild(noteButton);
       noteForm.appendChild(noteError);
+      noteForm.appendChild(noteCount);
+      paintNoteCount();
       noteForm.appendChild(el('p', 'bo-muted',
         'Invio aggiunge la nota, Maiusc+Invio va a capo. Non viene inviata a nessuno.'));
       composerSlot.appendChild(noteForm);
       // Voce 5036bc435465: «Detta nota vocale» — after a call from any
       // phone (CRM-logged or tel: fallback) the operator dictates how it
-      // went. The browser transcribes on the device (the `dictate` seam,
-      // so tests dictate without a microphone); where the browser cannot
-      // dictate the same field is typed. «Ordina con l'AI» structures the
-      // text into riassunto, decisioni and prossimi passi through POST
+      // went. The browser's recognition service transcribes (the `dictate`
+      // seam, so tests dictate without a microphone; voce 8f1dbd7a3c5e:
+      // the Web Speech API sends the audio to that service, so the panel
+      // privacy line says so); where the browser cannot dictate the same
+      // field is typed. «Ordina con l'AI» structures the text into
+      // riassunto, decisioni and prossimi passi through POST
       // /api/call-intelligence/voice-note: the three fields stay editable
       // and «Salva in cronologia» writes them through the existing
-      // subject-note write, signed like every note. No audio ever leaves
-      // the device, so retention has nothing to erase; the spend lands
+      // subject-note write, signed like every note. Only the transcript
+      // text is kept, so retention has no audio to erase; the spend lands
       // through the workspace LLM caps. With the AI off the option says so
       // (VOICE_NOTE_UNAVAILABLE / LLM_* codes) and the dictated text can
       // still be saved as-is.
@@ -5391,8 +5431,11 @@ export function createCustomerCardView(deps) {
       const buildVoicePanel = () => {
         const voiceHead = el('div', 'bo-voice-head');
         voiceHead.appendChild(el('p', 'bo-voice-kicker', 'Nota della chiamata'));
+        // Voce 8f1dbd7a3c5e: the privacy line is true for the engine used —
+        // the Web Speech API sends the audio to the browser's recognition
+        // service, so the panel says so instead of promising on-device.
         voiceHead.appendChild(el('p', 'bo-muted bo-voice-privacy',
-          'Dopo la chiamata detta com’è andata: la trascrizione resta su questo dispositivo finché non la salvi. L’audio non lascia mai il dispositivo.'));
+          'Dopo la chiamata detta com’è andata: il browser manda l’audio al suo servizio di trascrizione e ti ridà il testo, che resta qui finché non lo salvi.'));
         voicePanel.appendChild(voiceHead);
         const composer = el('div', 'bo-voice-composer');
         const voiceBar = el('div', 'bo-voice-bar');
@@ -5438,8 +5481,12 @@ export function createCustomerCardView(deps) {
           dictateState.textContent = 'Detto… premi Stop quando hai finito.';
           dictateButton.textContent = 'Stop';
           setRecording(true);
+          // Voce 8f1dbd7a3c5e: a refused microphone must read as refused —
+          // the error kind lands here before the end that follows it.
+          let dictateError = null;
           try {
             voiceDictation = startDictate(doc, {
+              onError: (kind) => { dictateError = kind; },
               onText: (chunk) => {
                 const said = typeof chunk === 'string' ? chunk : '';
                 if (said === '') return;
@@ -5450,7 +5497,11 @@ export function createCustomerCardView(deps) {
                 voiceDictation = null;
                 setRecording(false);
                 dictateButton.textContent = 'Detta';
-                if (dictateState.textContent === 'Detto… premi Stop quando hai finito.') {
+                if (dictateError === 'denied') {
+                  dictateState.textContent = 'Il microfono è bloccato: abilitalo per questo sito nelle impostazioni del browser, oppure scrivi qui sotto.';
+                } else if (dictateError === 'unavailable') {
+                  dictateState.textContent = 'Nessun microfono disponibile: scrivi qui sotto.';
+                } else if (dictateState.textContent === 'Detto… premi Stop quando hai finito.') {
                   dictateState.textContent = 'Dettato fermo: controlla il testo qui sotto.';
                 }
               },
@@ -5835,12 +5886,12 @@ export function createCustomerCardView(deps) {
     // capital — «Qualificazione», «Prova» — never the bare lower-case word.
     const offerStatus = upperFirst(shownOfferState(first, fromQuote, opportunities, pipelines));
     // Name and state read as one line for assistive tech and tests («nome · stato»); on screen the state is the prototype's pill.
+    // backlog:06457e5c9717: the badge always in the same place — the last
+    // thing on the line; an unknown state reads as a dash, never missing.
     const line = el('p', 'bo-scheda-offer');
     line.appendChild(el('span', 'bo-scheda-offer-name', name));
-    if (offerStatus) {
-      line.appendChild(el('span', 'bo-scheda-sep', ' · '));
-      line.appendChild(el('span', 'bo-scheda-offer-state', offerStatus));
-    }
+    line.appendChild(el('span', 'bo-scheda-sep', ' · '));
+    line.appendChild(el('span', 'bo-scheda-offer-state', offerStatus || '—'));
     // backlog:a2ea75f705fd: the offer line opens the offer page
     // (#/offerte/<opportunity id>) — stato, valore, preventivi e storia in
     // one place — for a quote row (its offer) and an offer row alike. Only
@@ -6105,6 +6156,28 @@ export function createCustomerCardView(deps) {
         shareLine.setAttribute('class', failed ? 'field-error offer-share-line' : 'bo-muted offer-share-line');
         shareLine.textContent = text;
       };
+      // backlog:e5de90ac5daf: a live link minted in another session is not
+      // readable here (the server never resends its bearer): the single
+      // status line reads the same words as the offer page, with «pagina
+      // offerta» linked to the offer page where «Crea un nuovo link» mints
+      // a fresh one. Never a toast — the line is the one notice.
+      const sayShareLiveLink = () => {
+        shareLine.setAttribute('class', 'field-error offer-share-line');
+        // Reset through textContent (never child-by-child): the text set by
+        // the earlier «Creo il link…» must go too, in every DOM.
+        shareLine.textContent = '';
+        const [before, after] = OFFER_SHARE_LIVE_LINK_LOST.split('pagina offerta');
+        if (offerHref !== null && after !== undefined) {
+          const open = el('a', 'offer-share-link-open', 'pagina offerta');
+          open.setAttribute('href', offerHref);
+          open.setAttribute('title', 'Apri la pagina offerta');
+          shareLine.appendChild(el('span', undefined, before));
+          shareLine.appendChild(open);
+          shareLine.appendChild(el('span', undefined, after));
+        } else {
+          shareLine.textContent = OFFER_SHARE_LIVE_LINK_LOST;
+        }
+      };
       /** The pill of the ready link: short label, whole URL only in the href and on the clipboard. @param {string} url */
       const showPill = (url) => {
         while (sharePill.firstChild) sharePill.removeChild(sharePill.firstChild);
@@ -6162,9 +6235,8 @@ export function createCustomerCardView(deps) {
           }
           if (staged === null) {
             if (mount.contains(shareLine)) {
-              sayShare(result.alreadyExisted === true
-                ? 'Il link esiste già ma non è visibile qui: aprilo dalla pagina offerta.'
-                : 'Link non creato: la risposta è senza link. Riprova più tardi.', true);
+              if (result.alreadyExisted === true) sayShareLiveLink();
+              else sayShare('Link non creato: la risposta è senza link. Riprova più tardi.', true);
             }
             return;
           }
@@ -7082,13 +7154,29 @@ export function createCustomerCardView(deps) {
     if (loaded.cardError) {
       emitTitle(null);
       const panel = el('div', 'bo-scheda-error');
-      panel.appendChild(el('h3', undefined, 'Scheda non disponibile'));
-      panel.appendChild(el('p', 'bo-muted', humanReadError(loaded.cardError, {
+      // backlog:06457e5c9717: Customer Hub uses NOT_FOUND for the subject and
+      // the missing operation. Only a 404 naming this record (or confirming
+      // its erasure) warrants sending the operator back to Clienti.
+      const error = loaded.cardError;
+      const customerMissing = error.status === 404 && (error.code === 'CUSTOMER_ERASED'
+        || (error.code === 'NOT_FOUND' && error.details?.entity === resource && error.details?.id === id));
+      const message = humanReadError(error, {
         failed: 'La scheda non si è potuta leggere. Riprova più tardi.',
-      })));
-      // backlog:3a9bee845cc4: a rate limit failing the card read also leaves
-      // a way back — the same re-read the failed sections offer.
-      panel.appendChild(schedaRetryButton());
+        notComposed: customerMissing ? 'Questo cliente non esiste più.' : null,
+      });
+      panel.appendChild(el('h3', undefined, customerMissing ? 'Cliente non trovato' : 'Scheda non disponibile'));
+      panel.appendChild(el('p', 'bo-muted', message));
+      if (customerMissing) {
+        const back = el('button', 'bo-scheda-back', '← Torna a Clienti');
+        back.setAttribute('type', 'button');
+        back.setAttribute('data-action', 'back-to-clienti');
+        back.addEventListener('click', () => navigate('#/customer-data'));
+        panel.appendChild(back);
+      } else {
+        // backlog:3a9bee845cc4: a rate limit failing the card read also leaves
+        // a way back — the same re-read the failed sections offer.
+        panel.appendChild(schedaRetryButton());
+      }
       // Review #612 round 3: a failed re-read of the scheda already shown
       // keeps its windows (a half-written Scrivi), filter, pages and scroll;
       // only a first read that fails starts from nothing.

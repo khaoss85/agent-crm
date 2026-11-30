@@ -719,6 +719,23 @@ export function applyCustomerListQuery(rows, query, todayIso) {
   });
 }
 
+/** @param {any} result */
+export function normalizeCustomerFit(result) {
+  const reasons = Array.isArray(result?.reasons)
+    ? result.reasons.filter((reason) => typeof reason === 'string' && reason.trim() !== '')
+    : [];
+  const value = result?.value;
+  const available = result?.available === true
+    && typeof value === 'number' && Number.isFinite(value)
+    && value >= 0 && value <= 100 && reasons.length > 0;
+  return {
+    available,
+    value: available ? value : null,
+    reasons,
+    reason: available ? null : (typeof result?.reason === 'string' ? result.reason : reasons[0] ?? 'punteggio non disponibile'),
+  };
+}
+
 /**
  * Shape one list row from the host records and the batched reads. Pure: the
  * caller hands over maps keyed by `resource:id`, so this never touches
@@ -813,8 +830,8 @@ export function shapeCustomerRow(subject, reads = {}) {
   // customer: computed on read from the playbook, never stored. Without a
   // playbook (or without a usable ideal customer) the row carries the
   // unavailable reason, never an invented zero.
-  const fit = reads.fitBySubject?.get(key)
-    ?? { available: false, value: null, reasons: ['il cliente ideale non è compilato: compila il playbook e il punteggio compare'] };
+  const fit = normalizeCustomerFit(reads.fitBySubject?.get(key)
+    ?? { reasons: ['il cliente ideale non è compilato: compila il playbook e il punteggio compare'] });
   return Object.freeze({
     customerListContract: CUSTOMER_LIST_CONTRACT,
     subject: Object.freeze({ resource, id }),
@@ -884,12 +901,7 @@ export function shapeCustomerRow(subject, reads = {}) {
       source: budget.available === true ? (budget.source ?? null) : null,
       reason: budget.available === true ? null : (budget.reason ?? null),
     }),
-    fit: Object.freeze({
-      available: fit.available === true,
-      value: fit.available === true ? (fit.value ?? null) : null,
-      reasons: Object.freeze(Array.isArray(fit.reasons) ? [...fit.reasons] : []),
-      reason: fit.available === true ? null : (fit.reason ?? fit.reasons?.[0] ?? null),
-    }),
+    fit: Object.freeze({ ...fit, reasons: Object.freeze(fit.reasons) }),
     customFields: Object.freeze((reads.customFieldsBySubject?.get(key) ?? []).map((entry) => Object.freeze({
       key: entry?.key ?? null,
       label: entry?.label ?? null,

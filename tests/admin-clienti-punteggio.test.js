@@ -8,7 +8,7 @@ import { enforceAdminWriteGate } from './helpers/admin-strict-client.js';
  * The Clienti Punteggio cell (backlog:e80c6aee42c5).
  *
  * What it must prove: when the server names the punteggio column the list
- * shows the score with its reasons in the title — never a bare number — and
+ * shows the score with expandable reasons — never a bare number — and
  * an unavailable row reads its reason; when the server names no punteggio
  * column (no playbook) no score renders anywhere.
  */
@@ -48,7 +48,7 @@ const ROW_PLAIN = {
 const stubClient = (answer) => ({
   async request(path, options = {}) {
     enforceAdminWriteGate(path, options);
-    return answer;
+    return typeof answer === 'function' ? answer(path) : answer;
   },
 });
 
@@ -68,12 +68,14 @@ const answerWith = (items, menus) => ({
   totalIsExact: true, ...menus,
 });
 
-test('the punteggio column shows the score with its reasons in the title', async () => {
+test('the punteggio column shows the score with expandable reasons', async () => {
   const { mount } = await render(answerWith([ROW_SCORED, ROW_PLAIN], FIT_MENUS), { punteggio: true });
   assert.ok(mount.textContent.includes('80'), 'the score value renders');
-  const scored = mount.findAll('span').find((node) => node.textContent === '✦ 80');
+  const scored = mount.findAll('summary').find((node) => node.textContent === '✦ 80');
   assert.ok(scored, 'the score reads with its mark');
-  assert.ok(String(scored.getAttribute('title') ?? '').includes('titolare'), `reasons ride the title: ${scored.getAttribute('title')}`);
+  const disclosure = mount.findAll('details')[0];
+  assert.ok(disclosure.textContent.includes('ruolo «titolare» nel cliente ideale'));
+  assert.ok(disclosure.textContent.includes('azienda «palestra» nel cliente ideale'));
   assert.ok(mount.textContent.includes('cliente ideale non è compilato'), 'an unscored row reads its reason');
 });
 
@@ -82,4 +84,28 @@ test('without the server column no score renders anywhere', async () => {
   const { mount } = await render(answerWith([ROW_SCORED, ROW_PLAIN], menus));
   assert.ok(!mount.textContent.includes('✦ 80'), 'no score without the column');
   assert.ok(!mount.textContent.includes('titolare» nel cliente ideale'), 'no reasons without the column');
+});
+
+test('a response without column and sort metadata does not offer fit', async () => {
+  const { mount } = await render(answerWith([ROW_SCORED], {}), { punteggio: true });
+  assert.ok(!mount.textContent.includes('✦ 80'), 'a saved preference does not enable fit on its own');
+  assert.ok(!mount.textContent.includes('Punteggio'), 'fallback menus do not offer fit');
+});
+
+test('when fit sorting becomes unavailable the list recovers with the default sort', async () => {
+  const sorts = [];
+  const { mount } = await render((path) => {
+    const sort = new URL(path, 'https://fixture.invalid').searchParams.get('sort');
+    sorts.push(sort);
+    if (sort === 'fit') throw Object.assign(new Error('no scored customers'), { code: 'CUSTOMER_FIT_SORT_UNAVAILABLE', status: 409 });
+    return sorts.length === 1
+      ? answerWith([ROW_SCORED], FIT_MENUS)
+      : answerWith([ROW_PLAIN], {});
+  }, { punteggio: true });
+  mount.findAll('button').find((button) => button.textContent.includes('Ordina:')).dispatch('click');
+  mount.findAll('button').find((button) => button.getAttribute('data-sort') === 'fit').dispatch('click');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sorts, ['recent', 'fit', 'recent']);
+  assert.ok(mount.textContent.includes('Anna Bianchi'));
+  assert.ok(!mount.textContent.includes('Punteggio'));
 });

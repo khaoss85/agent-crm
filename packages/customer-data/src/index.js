@@ -102,6 +102,7 @@ function callableSpendGuard(candidate) {
  *   matchPolicy?: any,
  *   config?: Record<string, string>,
  *   phraseAdapter?: any,
+ *   fitScorer?: ((subject: { contact?: any, company?: any }, playbook: any) => unknown) | null,
  *   work?: { capabilities?: Array<any> },
  * }} [options]
  *   `work` is the composed work package definition — the same object the

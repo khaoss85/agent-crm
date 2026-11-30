@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createAccordoApp } from '../packages/app/src/index.js';
 import { createCustomerDataPackage } from '../packages/customer-data/src/index.js';
 import { listCustomerRecords } from '../packages/customer-data/src/operations.js';
 import { scoreContactFit } from '../packages/intelligence/src/index.js';
@@ -152,7 +153,7 @@ test('without a composed scorer the list still answers, with every fit unavailab
   }
   await assert.rejects(
     listCustomerRecords(base, { vista: 'tutti', sort: 'fit', pageSize: '10', spaceId: 's1' }),
-    (error) => error.code === 'CUSTOMER_LIST_UNAVAILABLE' && /fit sort/.test(error.message),
+    (error) => error.code === 'CUSTOMER_FIT_SORT_UNAVAILABLE' && /fit sort/.test(error.message),
     'an explicit fit sort with no scorer refuses instead of silently answering name order',
   );
 });
@@ -180,10 +181,70 @@ test('an explicit fit sort with no scored row refuses on every no-playbook branc
     const base = { modules, core: {}, names: { identity: 'external-identity' }, fitScorer: scoreContactFit };
     await assert.rejects(
       listCustomerRecords(base, { vista: 'tutti', sort: 'fit', pageSize: '10', ...extra }),
-      (error) => error.code === 'CUSTOMER_LIST_UNAVAILABLE' && /fit/.test(error.message),
+      (error) => error.code === 'CUSTOMER_FIT_SORT_UNAVAILABLE' && /fit/.test(error.message),
       `${label}: sort=fit refuses instead of silently answering name order`,
     );
     const page = await listCustomerRecords(base, { vista: 'tutti', sort: 'recent', pageSize: '10', ...extra });
     assert.ok(!page.sorts.some((sort) => sort.id === 'fit'), `${label}: no empty sort on the default order`);
   }
+});
+
+test('the composed reference app reads the current ideal customer for the requested space', async (t) => {
+  const app = createAccordoApp({ dbPath: ':memory:' });
+  t.after(() => app.close());
+  const actor = { type: 'user', id: 'contact-fit-fixture' };
+  const company = await app.services.companies.create({ name: 'Palestra Esempio' }, { actor });
+  const contact = await app.services.contacts.create({
+    companyId: company.id, firstName: 'Guido', lastName: 'Presti', role: 'Titolare',
+    email: 'guido@palestra-esempio.invalid',
+  }, { actor });
+  const spaceId = 'f5c9373c-fa4b-47e6-aa4b-2e75ec28847b';
+  const otherSpaceId = 'd3b5db2e-58b1-49d5-a269-3a04ff31c6ef';
+  const playbooks = app.modules.get('sales-playbook').service;
+  await playbooks.savePlaybook(spaceId, PLAYBOOK, { actor });
+
+  const read = (spaceId) => app.listCustomers({ spaceId, vista: 'tutti' });
+  const original = await read(spaceId);
+  const first = original.items.find((row) => row.id === contact.id).fit;
+  assert.equal(first.available, true);
+  assert.ok(first.reasons.some((reason) => reason.includes('palestra')));
+  assert.ok(!(await read(otherSpaceId)).columns.some(({ id }) => id === 'punteggio'));
+
+  await playbooks.savePlaybook(spaceId, { idealCustomer: 'Commercialisti di studi indipendenti' }, { actor });
+  const changed = (await read(spaceId)).items.find((row) => row.id === contact.id).fit;
+  assert.equal(changed.available, true);
+  assert.ok(changed.value < first.value);
+});
+
+test('the list hides the score when the composed scorer returns an invalid value or no reason', async () => {
+  const modules = fakeModules({ ...SCENE(), playbook: PLAYBOOK, withPlaybook: true });
+  const request = { vista: 'tutti', spaceId: 's1' };
+  for (const result of [
+    { value: '80', reasons: ['a'] }, { value: -1, reasons: ['a'] },
+    { value: 101, reasons: ['a'] }, { value: NaN, reasons: ['a'] },
+    { value: 80, reasons: [null, ' '] },
+  ]) {
+    const deps = {
+      modules, core: {}, names: { identity: 'external-identity' },
+      fitScorer: () => ({ available: true, ...result }),
+    };
+    const page = await listCustomerRecords(deps, request);
+    assert.ok(!page.columns.some(({ id }) => id === 'punteggio'));
+    assert.ok(page.items.every(({ fit }) => fit.available === false && fit.value === null));
+    await assert.rejects(listCustomerRecords(deps, { ...request, sort: 'fit' }), { code: 'CUSTOMER_FIT_SORT_UNAVAILABLE' });
+  }
+});
+
+test('a failed playbook read hides fit and logs the space and failure code', async (t) => {
+  const modules = fakeModules({ ...SCENE(), playbook: PLAYBOOK, withPlaybook: true });
+  modules.get('sales-playbook').service.getBySpace = async () => {
+    throw Object.assign(new Error('private payload'), { code: 'READ_FAILED' });
+  };
+  const log = t.mock.method(console, 'error', () => {});
+  const deps = { modules, core: {}, names: { identity: 'external-identity' }, fitScorer: scoreContactFit };
+  const page = await listCustomerRecords(deps, { vista: 'tutti', spaceId: 's1' });
+  assert.ok(!page.columns.some(({ id }) => id === 'punteggio'));
+  const message = log.mock.calls.find(({ arguments: args }) => String(args[0]).includes('customer playbook unreadable'))?.arguments[0];
+  assert.match(message, /READ_FAILED \(space s1\)/);
+  assert.doesNotMatch(message, /private payload/);
 });

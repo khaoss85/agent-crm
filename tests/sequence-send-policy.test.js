@@ -234,18 +234,6 @@ async function createActiveSequence(ops, sourceKey, steps = TWO_STEPS) {
   return created.sequence;
 }
 
-/** The next Rome Sunday (any time: Sundays carry no send window). */
-function nextSundayMs() {
-  const step = 15 * 60 * 1000;
-  let ms = Math.floor((Date.now() + 10 * 60 * 1000) / step) * step;
-  const format = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Rome', weekday: 'short' });
-  for (let i = 0; i < 8 * 24 * 4; i += 1) {
-    if (format.format(new Date(ms)) === 'Sun') return ms;
-    ms += step;
-  }
-  throw new Error('no Sunday found in the next eight days');
-}
-
 test('fuori orario: l\u2019invio aspetta la prossima finestra, senza coda n\u00e9 proposta', async (t) => {
   // Pure math on fixed dates (November 2026, Rome is UTC+1).
   const windows = parsePlaybookHours(PLAYBOOK_HOURS);
@@ -261,6 +249,7 @@ test('fuori orario: l\u2019invio aspetta la prossima finestra, senza coda n\u00e
   assert.equal(parsePlaybookHours('orari strani senza numeri'), null);
 
   // Sweep wiring: even an allowed send waits outside the window.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-29T00:34:00.000Z') });
   const composed = compose();
   t.after(() => composed.database.close());
   const connectionKey = await activeConnection(composed);
@@ -278,7 +267,7 @@ test('fuori orario: l\u2019invio aspetta la prossima finestra, senza coda n\u00e
     actor: USER,
     vars: { name: 'Guido', hour: '17:00' },
   });
-  const at = new Date(nextSundayMs()).toISOString();
+  const at = '2026-11-29T00:44:00.000Z';
   const swept = await advance(composed, connectionKey, at);
   assert.equal(swept.advanced, 0);
   assert.equal(swept.waitingApproval, 0);
@@ -494,6 +483,7 @@ test('due corse insieme: una sola entra nel secondo percorso, l\u2019altra trova
 });
 
 test('recovery fuori orario: il claim senza job aspetta la finestra', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-15T10:00:00.000Z') });
   const composed = compose();
   t.after(() => composed.database.close());
   const connectionKey = await activeConnection(composed);
@@ -540,7 +530,7 @@ test('recovery fuori orario: il claim senza job aspetta la finestra', async (t) 
   // Sunday carries no window: the claim waits, no outbox job is created.
   const store = createDurableJobStore({ storage: composed.database.storage, tenantId: TENANT });
   const root = channelSendIdempotencyKey({ spaceId: SPACE, connectionKey, messageKey });
-  const sunday = new Date(nextSundayMs()).toISOString();
+  const sunday = '2026-11-15T11:00:00.000Z';
   await advance(composed, connectionKey, sunday);
   assert.equal(composed.api.state.sendCalls, 0);
   assert.equal(await store.getByRoot(root), null, 'no queue request leaves outside the window');

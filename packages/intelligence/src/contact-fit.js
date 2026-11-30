@@ -37,9 +37,6 @@ export const CONTACT_FIT_MODEL = {
   maxScore: 100,
   config: {
     cueMinLength: 4,
-    roleWeight: 40,
-    companyWeight: 40,
-    completeWeight: 20,
   },
   rules: [
     {

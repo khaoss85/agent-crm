@@ -1,6 +1,12 @@
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { forgetCachedProfile } from '../apps/admin/public/admin-profilo.js';
+
+// backlog:30f7ce51c87a: /api/profile is kept once per app start, but each
+// test paints with its own mocked answer, so the kept answer is dropped
+// before every test — otherwise one test's profile leaks into the next.
+beforeEach(() => { forgetCachedProfile(); });
 import {
   createCustomerCardView,
   detailsRefusalText,
@@ -1115,6 +1121,7 @@ test('the channel filter narrows the timeline to one channel', async () => {
 test('a hub the server does not compose renders an honest error, never blank', async () => {
   const mount = await renderCard(stubClient({ failHub: true }));
   assert.ok(mount.textContent.includes('Scheda non disponibile'));
+  assert.ok(mount.findAll('button').some((node) => node.getAttribute('data-action') === 'scheda-retry'));
 });
 
 test('voce 908f2eb9bbfb: with the profile in error the scheda keeps name, timeline and other sections, with the error on every profile section', async () => {
@@ -1578,7 +1585,8 @@ test('1a066ddfe42a: la scheda senza dati e con inglese/API grezza resta tutta it
   }));
   const text = mount.textContent;
   assertCustomerItalian(text, 'bare card');
-  assert.ok(text.includes('Nessun telefono collegato'), 'empty phone reads as plain Italian');
+  assert.ok(!mount.findAll('p').some((node) => node.getAttribute('class') === 'bo-scheda-fact'
+    && node.textContent.startsWith('Telefono')), 'the empty phone row is hidden');
   // Voce 2f2d22f2: «Offerta» also names a quick-action tile now — the block
   // is the offer section (its h4), not the whole text.
   assert.equal(mount.findAll('h4').filter((node) => node.textContent === 'Offerta').length, 0,
@@ -1757,12 +1765,12 @@ test('59def6cb805d: an empty timeline reads the exact prototype empty state (C27
     },
   }));
   const text = mount.textContent;
-  // backlog:82235e46e3e9: the field below writes a note, not a message —
-  // the empty state names «Scrivi» for messages and the note below.
+  // backlog:06457e5c9717: the field below writes a note, not a message —
+  // the empty state names no button and no «qui sotto».
   assert.ok(text.includes('Ancora nessun contatto'), 'the empty title is exact');
-  assert.ok(text.includes('Scrivigli con «WhatsApp» o «Email», oppure aggiungi una nota qui sotto.'),
+  assert.ok(text.includes('Le conversazioni e le note del cliente compariranno qui.'),
     'the empty hint is exact');
-  assert.ok(!text.includes('primo messaggio qui sotto'), 'never a message «qui sotto»: below is the note');
+  assert.ok(!text.includes('qui sotto'), 'never «qui sotto» and never a named button');
   assert.ok(!text.includes('nessun passaggio'), 'no technical empty sentence remains');
 });
 

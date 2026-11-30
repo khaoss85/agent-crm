@@ -23,7 +23,7 @@
  */
 
 import { createCustomerDataPackage } from '../../customer-data/src/index.js';
-import { scoreContactFit } from '../../intelligence/src/contact-fit.js';
+import { scoreContactFit } from '../../intelligence/src/index.js';
 import { createSpacePermissionsDomain } from '../../space-permissions/src/index.js';
 import { createChannelsPackage } from '../../channels/src/index.js';
 import { createMagicLinkPackage, createMemoryMagicLinkStore } from '../../magic-link/src/index.js';

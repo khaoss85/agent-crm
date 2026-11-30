@@ -122,7 +122,6 @@ const FALLBACK_SORTS = Object.freeze([
   { id: 'name', label: 'Nome A–Z' },
   { id: 'value', label: 'Valore offerta' },
   { id: 'status', label: 'Stato' },
-  { id: 'fit', label: 'Punteggio' },
 ]);
 const FALLBACK_COLUMNS = Object.freeze([
   { id: 'canali', label: 'Canali', always: false, ai: false, def: true },
@@ -134,7 +133,6 @@ const FALLBACK_COLUMNS = Object.freeze([
   { id: 'telefono', label: 'Telefono', always: false, ai: false, def: false },
   { id: 'offerta', label: 'Valore offerta', always: false, ai: false, def: false },
   { id: 'budget', label: 'Budget dichiarato', always: false, ai: true, def: false },
-  { id: 'punteggio', label: 'Punteggio', always: false, ai: true, def: false },
 ]);
 const FALLBACK_SIZES = Object.freeze([10, 25, 50]);
 /** Quiet time after the last keystroke before the list searches (same as the Calendario). */
@@ -411,6 +409,12 @@ export function createCustomerListView(deps) {
       data = await client.request(`/api/customer-data/customers?${queryString()}`);
     } catch (error) {
       if (token !== renderToken) return;
+      if (state.sort === 'fit' && error?.code === 'CUSTOMER_FIT_SORT_UNAVAILABLE') {
+        // The selected space or result can lose its score after the menu was
+        // rendered. Recover the list once using its default sort.
+        Object.assign(state, { sort: 'recent', page: 1 });
+        return load();
+      }
       // A search the server could not answer in time (503 from the /bo
       // bridge timeout): say what happened and what to do, never a code.
       // Every failed read goes through humanReadError, the timeout too, so
@@ -1193,18 +1197,18 @@ export function createCustomerListView(deps) {
         return wrap;
       }
       case 'punteggio': {
-        // backlog:e80c6aee42c5 — the contact-fit score against the space's
-        // ideal customer, computed on read and never stored. The value reads
-        // with its reasons in the title — never a bare number. Without a
-        // playbook the server names no punteggio column, so this cell only
-        // renders for rows the server scored (or the stored fallback shapes
-        // tests hand in).
+        // Native disclosure makes the reasons readable by touch and keyboard.
         if (row.fit?.available !== true) {
           return el('span', 'bo-muted', row.fit?.reason ?? row.fit?.reasons?.[0] ?? 'non disponibile');
         }
-        const node = el('span', undefined, `✦ ${row.fit.value ?? ''}`);
-        node.setAttribute('title', (row.fit.reasons ?? []).join('\n'));
-        return node;
+        const details = el('details');
+        details.appendChild(el('summary', undefined, `✦ ${row.fit.value}`));
+        const reasons = el('ul');
+        for (const reason of row.fit.reasons ?? []) {
+          reasons.appendChild(el('li', undefined, reason));
+        }
+        details.appendChild(reasons);
+        return details;
       }
       default: {
         // Custom fields (backlog:434cc39a): `campo:<key>` reads the row's
@@ -1306,7 +1310,7 @@ export function createCustomerListView(deps) {
       head.appendChild(who);
       card.appendChild(head);
       for (const column of visible) {
-        const line = el('p', 'bo-clienti-fact');
+        const line = el(column.id === 'punteggio' ? 'div' : 'p', 'bo-clienti-fact');
         line.setAttribute('data-column', column.id);
         line.appendChild(el('span', 'bo-clienti-label', `${column.label}: `));
         line.appendChild(cellFor(row, column.id));

@@ -23,7 +23,7 @@
         {
           "kind": "source.artifact",
           "path": "packages/customer-data/src/operations.js",
-          "sha256": "7540bd1017d768935e112eadbd48f32a71fa9c0ccd2ab9e1c3f96c45c2309448"
+          "sha256": "1e000aae88677321f94c99355c41509f4f197d8e575a17de82fbed81bff99cb6"
         }
       ]
     },

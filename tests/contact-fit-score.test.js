@@ -11,7 +11,7 @@ import {
  * The contact-fit score (backlog:e80c6aee42c5): how close a contact is to the
  * space's ideal customer, with the reasons in plain Italian.
  *
- * What it must prove: the model is composed in the intelligence package
+ * What it must prove: the model is exported by the intelligence package
  * (exported, validated, fingerprinted); the score is about the CONTACT the
  * caller hands over, not only a lead example; the criteria come from the
  * space's playbook, so the same contact scores differently when the ideal
@@ -26,7 +26,7 @@ const PALESTRA = { name: 'Palestra Esempio', domain: 'palestra-esempio.it' };
 const PALESTRA_PLAYBOOK = { idealCustomer: 'Il cliente ideale è il titolare di una palestra che vende abbonamenti e pacchetti' };
 const STUDIO_PLAYBOOK = { idealCustomer: 'Il cliente ideale è il commercialista di uno studio associato con partita IVA' };
 
-test('the contact-fit model is composed in the intelligence package and fingerprinted', () => {
+test('the contact-fit model is exported by the intelligence package and fingerprinted', () => {
   assert.equal(CONTACT_FIT_MODEL.name, 'contact-fit-score');
   assert.ok(CONTACT_FIT_MODEL.rules.length >= 2);
   for (const rule of CONTACT_FIT_MODEL.rules) {

@@ -13,7 +13,7 @@ import {
   CUSTOMER_SORTS, CUSTOMER_VIEWS, PHONE_BEARING_SYSTEMS, PHONE_SEARCH_MIN_DIGITS,
   applyCustomerListQuery, awaitingReplyFor, channelWordsIn, filterCustomerRows,
   isDeletedCustomerRow,
-  matchesSearch, parseCustomerListQuery, phoneDigitsOf, searchMatchFields, searchNeedle, shapeCustomerRow,
+  matchesSearch, normalizeCustomerFit, parseCustomerListQuery, phoneDigitsOf, searchMatchFields, searchNeedle, shapeCustomerRow,
 } from './customers.js';
 import { createCustomerDataExport } from './export.js';
 import { IMPORT_MAPPING, REASON, mappingFingerprint, resolveBatch } from './import.js';
@@ -1275,7 +1275,7 @@ export async function listCustomerRecords({ modules, core, names, interactions =
       return { rows, failed };
     })(),
     (async () => {
-      if (!query.spaceId) return null;
+      if (typeof fitScorer !== 'function' || !query.spaceId) return null;
       const service = optional(modules, 'sales-playbook');
       if (!service || typeof service.getBySpace !== 'function') return null;
       try {
@@ -1374,6 +1374,8 @@ export async function listCustomerRecords({ modules, core, names, interactions =
     let fit = null;
     if (scorer === null) {
       fit = { available: false, value: null, reasons: ['il punteggio non è disponibile: lo scorer del cliente ideale non è composto'] };
+    } else if (typeof playbook?.idealCustomer !== 'string' || playbook.idealCustomer.trim() === '') {
+      fit = { reasons: ['il cliente ideale non è compilato: compila il playbook e il punteggio compare'] };
     } else try {
       fit = scorer({ contact, company }, playbook);
     } catch (error) {
@@ -1385,9 +1387,7 @@ export async function listCustomerRecords({ modules, core, names, interactions =
       );
       fit = null;
     }
-    fitBySubject.set(key, fit !== null && typeof fit === 'object'
-      ? { available: fit.available === true, value: fit.value ?? null, reasons: Array.isArray(fit.reasons) ? [...fit.reasons] : [] }
-      : { available: false, value: null, reasons: [] });
+    fitBySubject.set(key, normalizeCustomerFit(fit));
   }
   // The column (and its sort) is answered only when at least one row scored:
   // without a playbook, or with an ideal customer that carries no usable
@@ -1398,7 +1398,7 @@ export async function listCustomerRecords({ modules, core, names, interactions =
   // it is a declared sort, so the operation owns the refusal, like the
   // canale and derived-view 409s above).
   if (query.sort === 'fit' && fitAvailable !== true) {
-    throw new AppError('the fit sort needs a playbook with a usable ideal customer: no row scored, so punteggio order is unavailable here', { code: 'CUSTOMER_LIST_UNAVAILABLE', status: 409 });
+    throw new AppError('the fit sort needs a playbook with a usable ideal customer: no row scored, so punteggio order is unavailable here', { code: 'CUSTOMER_FIT_SORT_UNAVAILABLE', status: 409 });
   }
 
   // Review giro-7 on 826e377c (P1 head 3c77ca1): the observed half of CANALI

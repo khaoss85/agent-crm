@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { Router } from './router.js';
 import {
   AppError,
-  ForbiddenError,
   NotFoundError,
   ValidationError,
   normalizeError,
@@ -34,6 +33,10 @@ import {
   dashboardSpecs,
   parseDashboardQuery,
 } from '../../../packages/analytics/src/dashboard.js';
+import {
+  reportingSummaryHasData,
+  summarizeReportingPeriod,
+} from '../../../packages/llm/src/reporting-summary.js';
 
 const DEFAULT_PUBLIC_DIR = resolve(
   fileURLToPath(new URL('../../admin/public', import.meta.url)),
@@ -97,6 +100,86 @@ export const CONNECTORS_FINISH_MAX_PAGES = 5;
  * @param {unknown} value */
 export function isResponseEnvelope(value) {
   return typeof value === 'object' && value !== null && /** @type {any} */ (value)[RESPONSE_ENVELOPE] === true;
+}
+
+/**
+ * The summary's facts from a dashboard model (backlog:766e9cf9469e): the
+ * same numbers the cards show — channel totals, funnel counts, forecast —
+ * as short lines plus every integer the answer may echo. Pure, so the
+ * route test pins the numbers without a model call. Exported for that
+ * test: the allowlist must contain every integer the text renders,
+ * otherwise the invented-number guard refuses faithful answers.
+ */
+export function reportingSummaryFacts(model) {
+  const integers = [];
+  // Review Muse rev-agent-crm-1163-abb9b6b317dc (P2): the allowlist holds
+  // ONLY integers the text renders — count() never pushes, each push below
+  // sits next to the line that renders the number. A bare 0 with no textual
+  // occurrence must never land here, or a hallucinated '0 preventivi'
+  // passes the digit check.
+  const count = (value) => (Number.isSafeInteger(value) ? value : 0);
+  const text = [];
+  const channels = model?.channels ?? {};
+  const weeks = Array.isArray(channels.weeks) ? channels.weeks : [];
+  const entries = Array.isArray(channels.channels) ? channels.channels : [];
+  const total = count(channels.total);
+  const top = entries.reduce((best, entry) => (
+    (Number.isSafeInteger(entry?.total) ? entry.total : 0) > (Number.isSafeInteger(best?.total) ? best.total : 0)
+      ? entry
+      : best
+  ), entries[0] ?? null);
+  if (total > 0 && entries.length > 0) {
+    const topRendered = top !== null && Number.isSafeInteger(top?.total) && top.total > 0;
+    text.push(
+      `Nuovi clienti: ${total} in ${weeks.length} ${weeks.length === 1 ? 'settimana' : 'settimane'}`
+      + `${topRendered ? `, canale principale ${top.channel} (${top.total})` : ''}.`,
+    );
+    // Review Muse rev-agent-crm-1163-abb9b6b317dc (P1): weeks.length is
+    // rendered above, so it belongs to the allowlist too.
+    integers.push(total, weeks.length);
+    if (topRendered) integers.push(top.total);
+    if (weeks.length >= 2) {
+      const totals = weeks.map((_, index) => entries.reduce((sum, entry) => {
+        const value = entry?.weeks?.[index];
+        return sum + (Number.isInteger(value) && value > 0 ? value : 0);
+      }, 0));
+      text.push(`Ultima settimana: ${totals[weeks.length - 1]}, quella prima: ${totals[weeks.length - 2]}.`);
+      integers.push(totals[weeks.length - 1], totals[weeks.length - 2]);
+    }
+  }
+  const team = Array.isArray(model?.team) ? model.team : [];
+  const openCount = team.reduce((sum, entry) => sum + count(entry?.openCount), 0);
+  const wonCount = team.reduce((sum, entry) => sum + count(entry?.wonCount), 0);
+  const lostCount = team.reduce((sum, entry) => sum + count(entry?.lostCount), 0);
+  const currency = typeof model?.currency === 'string' ? model.currency : 'EUR';
+  if (openCount + wonCount + lostCount > 0) {
+    const openMinor = team.reduce((sum, entry) => sum + (Number.isSafeInteger(entry?.openMinor) ? entry.openMinor : 0), 0);
+    if (team.some((entry) => Number.isSafeInteger(entry?.openMinor))) integers.push(openMinor);
+    integers.push(openCount, wonCount, lostCount);
+    text.push(`Preventivi aperti: ${openCount} (${openMinor} ${currency}); vinte: ${wonCount}; perse: ${lostCount}.`);
+  }
+  const forecast = model?.forecast ?? null;
+  if (forecast !== null && typeof forecast === 'object'
+    && Number.isSafeInteger(forecast.targetMinor) && forecast.targetMinor > 0) {
+    integers.push(forecast.targetMinor);
+    if (Number.isSafeInteger(forecast.closedMinor) && Number.isSafeInteger(forecast.probableMinor)) {
+      // Review Muse rev-agent-crm-1163-abb9b6b317dc (P1): the rendered sum
+      // is a number of its own — allowlist it alongside the addends.
+      integers.push(forecast.closedMinor, forecast.probableMinor, forecast.closedMinor + forecast.probableMinor);
+      text.push(`Obiettivo ${forecast.targetMinor} ${currency}; chiuse e probabili ${forecast.closedMinor + forecast.probableMinor}.`);
+    } else {
+      text.push(`Obiettivo ${forecast.targetMinor} ${currency}.`);
+    }
+  }
+  return {
+    facts: { text, integers },
+    counts: {
+      customersTotal: total,
+      openCount,
+      wonCount,
+      lostCount,
+    },
+  };
 }
 
 /** @param {any} app @param {{publicDir?: string}} [options] */
@@ -514,11 +597,14 @@ export function buildRouter(app) {
       );
     }
   };
+  // A private booking answers 404 to anyone but its creator and the
+  // administrators — the same not-found answer as a missing row, like the
+  // package's own mutation paths (backlog:9aa5c073, `refuseUnlessSeesFull`).
+  // A 403 here would confirm the booking exists. One shared gate, so the
+  // generic PATCH and the generic action surface refuse identically.
   const refuseUnlessAppointmentVisible = (viewer, row) => {
-    if (viewerSeesFull(viewer, row)) return row;
-    throw new ForbiddenError('only its creator and the administrators may change a private booking', {
-      field: 'visibility',
-    });
+    if (row != null && viewerSeesFull(viewer, row)) return row;
+    throw new NotFoundError('appointment', typeof row?.id === 'string' ? row.id : 'unknown');
   };
 
   // Team calendar (BO-F3 \"07 Calendario\"). Reads and the booking flow over
@@ -1758,6 +1844,144 @@ export function buildRouter(app) {
     return await app.effectiveSpaceAiPermissions({ spaceId });
   });
 
+  // Spazi e accessi aggregate (backlog:30f7ce51c87a). One round trip for the
+  // screen's framework reads — context, team, agents, switches, connectors,
+  // customers and the fix-count inputs — instead of ten. Each section keeps
+  // the gate and the operation of its single route: a refused section turns
+  // into {unavailable: {code, status}}, never into rows, so the aggregate
+  // grants nothing the single routes would refuse. The shell prefers it and
+  // falls back to the single routes when the aggregate itself is missing or
+  // fails as a whole. The agents page mirrors readModulePage in
+  // apps/admin/public/admin-agenti.js (AGENTI_READ_LIMIT + 1 rows with
+  // filter.spaceId); the shell slices and detects the cap with its own
+  // constant, so the section returns the same raw page the single route
+  // would.
+  router.add('GET', '/api/spazi-accessi/summary', async ({ searchParams, actor, identity, organizationId }) => {
+    const spaceId = searchParams?.get?.('spaceId') ?? '';
+    if (typeof spaceId !== 'string' || spaceId.trim() === '') {
+      throw new ValidationError('a space id names the space to summarize', { field: 'spaceId' });
+    }
+    const sectionError = (error) => ({
+      code: error !== null && typeof error === 'object' && typeof error.code === 'string' && error.code !== ''
+        ? error.code
+        : 'UNKNOWN',
+      status: error !== null && typeof error === 'object' && typeof error.status === 'number'
+        ? error.status
+        : null,
+    });
+    const settledSection = async (read) => {
+      try {
+        return await read();
+      } catch (error) {
+        return { unavailable: sectionError(error) };
+      }
+    };
+    const [context, memberships, agents, switches, connectors, customers, fix] = await Promise.all([
+      settledSection(async () => {
+        if (!app.spine) throw new NotFoundError('Operation', 'production spine');
+        const organization = organizationId ? await app.spine.organizations.get(organizationId) : null;
+        const membership = (identity?.subject && organizationId)
+          ? await app.spine.memberships.find({ organizationId, subject: identity.subject })
+          : null;
+        return {
+          ...app.spine.describe(),
+          identity: app.spine.identityEvidence(identity),
+          // Same actor evidence as GET /api/spine/context: without it the
+          // summary context is a poorer answer than the single route.
+          actor: actor && typeof actor.id === 'string' ? { type: actor.type, id: actor.id } : null,
+          organization,
+          membership,
+          permissions: membership ? membership.permissions : [],
+        };
+      }),
+      settledSection(async () => {
+        if (!app.spine) throw new NotFoundError('Operation', 'production spine');
+        await gate(app, identity, organizationId, 'admin.memberships.manage');
+        return { items: await app.spine.memberships.listFor({ organizationId }) };
+      }),
+      settledSection(async () => {
+        await gate(app, identity, organizationId, 'records.read');
+        const params = new URLSearchParams({ limit: '201', 'filter.spaceId': spaceId });
+        const module = requireCapability(resolveGeneratedModule(app, 'teammate-agent'), 'list');
+        return {
+          items: await module.service.list({
+            limit: strictLimit(params),
+            where: strictCollectionFilter(params, module),
+          }),
+        };
+      }),
+      settledSection(async () => {
+        await gate(app, identity, organizationId, 'records.read');
+        if (typeof app.effectiveSpaceAiPermissions !== 'function') {
+          throw new NotFoundError('Operation', 'space AI permissions');
+        }
+        return await app.effectiveSpaceAiPermissions({ spaceId });
+      }),
+      settledSection(async () => {
+        await gate(app, identity, organizationId, 'records.read');
+        if (typeof app.readSyncState !== 'function') {
+          throw new NotFoundError('Operation', 'connector sync state');
+        }
+        return await app.readSyncState({ spaceId });
+      }),
+      settledSection(async () => {
+        await gate(app, identity, organizationId, 'records.read');
+        if (typeof app.listCustomers !== 'function') {
+          throw new NotFoundError('Operation', 'customer list');
+        }
+        return await app.listCustomers({
+          q: undefined,
+          canale: undefined,
+          stato: undefined,
+          sort: undefined,
+          vista: undefined,
+          page: undefined,
+          pageSize: undefined,
+          spaceId,
+          // Same actor as GET /api/customer-data/customers: each row's
+          // unreadCount answers for the signed-in member, never null here.
+          actor,
+        });
+      }),
+      settledSection(async () => {
+        await gate(app, identity, organizationId, 'records.read');
+        const issueParams = new URLSearchParams({ limit: '100' });
+        const candidateParams = new URLSearchParams({ limit: '100' });
+        const issueModule = requireCapability(resolveGeneratedModule(app, 'data-quality-issue'), 'list');
+        const candidateModule = requireCapability(resolveGeneratedModule(app, 'duplicate-candidate'), 'list');
+        const [issues, candidates] = await Promise.all([
+          issueModule.service.list({
+            limit: strictLimit(issueParams),
+            where: strictCollectionFilter(issueParams, issueModule),
+          }),
+          candidateModule.service.list({
+            limit: strictLimit(candidateParams),
+            where: strictCollectionFilter(candidateParams, candidateModule),
+          }),
+        ]);
+        // The sync half of the badge degrades like the single reads do: the
+        // quality count survives with needsFix 0 and the cause stays
+        // diagnosable through syncUnavailable, never silently dropped.
+        let needsFix = 0;
+        let syncUnavailable = null;
+        try {
+          if (typeof app.readSyncActivity !== 'function') {
+            throw new NotFoundError('Operation', 'connector sync activity');
+          }
+          const activity = await app.readSyncActivity({ spaceId, feedLimit: 1 });
+          if (activity !== null && typeof activity === 'object'
+            && Number.isInteger(activity.needsFix) && activity.needsFix > 0) {
+            needsFix = activity.needsFix;
+          }
+        } catch (error) {
+          syncUnavailable = sectionError(error);
+        }
+        return { issues, candidates, needsFix, syncUnavailable };
+      }),
+    ]);
+    return { spaceId, context, memberships, agents, switches, connectors, customers, fix };
+  });
+
   // Space AI permission flip (BO-F0-06, backoffice "08 Spazi e accessi"). The
   // same delegation shape as the space-package routes above: the kernel owns
   // the path, gates the write boundary, and delegates to the composed
@@ -1853,8 +2077,10 @@ export function buildRouter(app) {
     await gate(app, identity, organizationId, 'records.write');
     const module = requireCapability(resolveGeneratedModule(app, params.module), 'update');
     // Someone else's private booking is unchangeable (backlog:9aa5c073):
-    // refused 403 before the update runs. Managed fields already refuse a
-    // direct write; this keeps the decision on the row, not on the field.
+    // answered 404 before the update runs — the same not-found as a missing
+    // row, so the answer never confirms the booking exists. Managed fields
+    // already refuse a direct write; this keeps the decision on the row,
+    // not on the field.
     if (params.module === APPOINTMENT_MODULE_NAME && typeof module.service.get === 'function') {
       refuseUnlessAppointmentVisible(
         await resolveAppointmentViewer(app, { actor, identity, organizationId }),
@@ -1876,7 +2102,8 @@ export function buildRouter(app) {
     const actionable = resolveActionableModule(app, params.module); // 404 for unknown/ineligible modules
     // Someone else's private booking stays untouchable here too
     // (backlog:9aa5c073): no appointment action exists today, and any
-    // future one meets the same 403 first.
+    // future one meets the same 404 first — never a 403 that would confirm
+    // the booking exists.
     if (params.module === APPOINTMENT_MODULE_NAME && typeof actionable?.service?.get === 'function') {
       refuseUnlessAppointmentVisible(
         await resolveAppointmentViewer(app, { actor, identity, organizationId }),
@@ -2034,24 +2261,13 @@ export function buildRouter(app) {
     );
   });
 
-  // Reporting dashboard (BO-F5-02): the pipeline half of the "09 Reporting"
-  // screen, read-only. Every number comes from the declared analytics
-  // registry — compileReport/runReport over pipeline_value_by_stage and
-  // pipeline_close_schedule, or over their per-pipeline twins when the
-  // opportunity pipeline is composed (backlog 099c41c32355) — plus the
-  // operator's own obiettivo row from the
-  // reporting bundle when composed. No storage query of its own, no write
-  // surface: there is deliberately no POST under /api/reporting/*, so the
-  // "Cosa noto" proposal the model carries can never reassign by itself.
-  // Portable compositions (backlog:0e3e67eb: the production /bo reader)
-  // carry no `database` handle, so the report specs execute through the
-  // application's closed-over runReportFromSpec instead — same registry,
-  // same numbers, empty data answering 200 with an empty model, never a
-  // 500. Specs cross the boundary, never pre-compiled descriptors: each
-  // executor compiles the spec itself, so a forged descriptor cannot reach
-  // storage through this route or through the facade.
-  router.add('GET', '/api/reporting/dashboard', async ({ query, identity, organizationId }) => {
-    await gate(app, identity, organizationId, 'records.read');
+  /**
+   * The dashboard model both reporting reads share (backlog:766e9cf9469e):
+   * the dashboard route serves it, the summary route rewrites its numbers
+   * into two AI lines. One builder, so the lines can never disagree with
+   * the cards.
+   */
+  async function readReportingDashboardModel(app, query) {
     // Backlog 099c41c32355 (Reporting like the Pipeline board): the numbers
     // read the composed opportunity pipeline — the same registry the board's
     // `/api/schema` serves — so phases, open count and total match the board
@@ -2094,6 +2310,57 @@ export function buildRouter(app) {
       if (Array.isArray(counted?.origins)) channelOrigins = counted.origins;
     }
     return buildDashboardModel({ byStage, schedule }, bundleRows, dashboardQuery, undefined, channelOrigins, pipelines);
+  }
+
+  // Reporting dashboard (BO-F5-02): the pipeline half of the "09 Reporting"
+  // screen, read-only. Every number comes from the declared analytics
+  // registry — compileReport/runReport over pipeline_value_by_stage and
+  // pipeline_close_schedule, or over their per-pipeline twins when the
+  // opportunity pipeline is composed (backlog 099c41c32355) — plus the
+  // operator's own obiettivo row from the
+  // reporting bundle when composed. No storage query of its own, no write
+  // surface: there is deliberately no POST under /api/reporting/*, so the
+  // "Cosa noto" proposal the model carries can never reassign by itself.
+  // Portable compositions (backlog:0e3e67eb: the production /bo reader)
+  // carry no `database` handle, so the report specs execute through the
+  // application's closed-over runReportFromSpec instead — same registry,
+  // same numbers, empty data answering 200 with an empty model, never a
+  // 500. Specs cross the boundary, never pre-compiled descriptors: each
+  // executor compiles the spec itself, so a forged descriptor cannot reach
+  // storage through this route or through the facade.
+  router.add('GET', '/api/reporting/dashboard', async ({ query, identity, organizationId }) => {
+    await gate(app, identity, organizationId, 'records.read');
+    return readReportingDashboardModel(app, query);
+  });
+
+  // Reporting AI summary (backlog:766e9cf9469e): the two lines at the top
+  // of the Reporting screen, written by the model from the period's own
+  // numbers. Read-only like the dashboard above: the model rewrites the
+  // dashboard's numbers, never new ones, and the header keeps the computed
+  // fallback of #1145 whenever the AI is off, capped or failing. An empty
+  // period answers `{ lines: null, reason: 'empty' }` before any `complete`
+  // is touched, so no spend lands on nothing to say.
+  router.add('GET', '/api/reporting/summary', async ({ query, actor, identity, organizationId }) => {
+    await gate(app, identity, organizationId, 'records.read');
+    const model = await readReportingDashboardModel(app, query);
+    const { facts, counts } = reportingSummaryFacts(model);
+    if (!reportingSummaryHasData(counts)) return { lines: null, reason: 'empty' };
+    const complete = typeof app.completeLlmCall === 'function'
+      ? (request) => app.completeLlmCall(request)
+      : null;
+    // Voce 5c9e006a: the caller organization comes from the verified
+    // identity, never the body — spend on another organization's space
+    // refuses inside `complete` before any provider is touched.
+    const spaceId = typeof query.spaceId === 'string' && query.spaceId !== '' ? query.spaceId : undefined;
+    const out = await summarizeReportingPeriod({
+      complete,
+      spaceId,
+      actor,
+      ...(organizationId === undefined || organizationId === null ? {} : { organizationId }),
+      facts,
+      counts,
+    });
+    return { lines: out.lines, reason: out.reason };
   });
 
   router.add('GET', '/api/approvals', async ({ query, identity, organizationId }) => {
