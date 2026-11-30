@@ -52,13 +52,13 @@ const stubClient = (answer) => ({
   },
 });
 
-const render = async (answer, visible = null) => {
+const render = async (answer, visible = null, schedule = undefined) => {
   const doc = createFakeDocument();
   const mount = createMount();
   const store = { map: new Map(), getItem(k) { return this.map.get(k) ?? null; }, setItem(k, v) { this.map.set(k, v); } };
   // The Punteggio column is opt-in like Budget: the operator turns it on.
   if (visible) store.map.set(CLIENTI_COLUMNS_KEY, JSON.stringify(visible));
-  const view = createCustomerListView({ doc, mount, client: stubClient(answer), storage: store, notify: () => {} });
+  const view = createCustomerListView({ doc, mount, client: stubClient(answer), storage: store, notify: () => {}, schedule });
   await view.render();
   return { mount };
 };
@@ -106,6 +106,52 @@ test('when fit sorting becomes unavailable the list recovers with the default so
   mount.findAll('button').find((button) => button.getAttribute('data-sort') === 'fit').dispatch('click');
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(sorts, ['recent', 'fit', 'recent']);
+  assert.ok(mount.textContent.includes('Anna Bianchi'));
+  assert.ok(!mount.textContent.includes('Punteggio'));
+});
+
+test('a quiet re-read updates the score and hides the column when the playbook is removed', async () => {
+  const scheduled = [];
+  const row = { ...ROW_SCORED, unreadCount: 0 };
+  let answer = answerWith([row], FIT_MENUS);
+  const { mount } = await render(() => answer, { punteggio: true }, (fn) => scheduled.push(fn));
+
+  answer = answerWith([{ ...row, fit: { ...row.fit, value: 20, reasons: ['scheda completa'] } }], FIT_MENUS);
+  scheduled.shift()();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(mount.findAll('summary').some((node) => node.textContent === '✦ 20'));
+  assert.ok(mount.textContent.includes('scheda completa'));
+
+  answer = answerWith([{ ...row, fit: ROW_PLAIN.fit }], {});
+  scheduled.shift()();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(!mount.textContent.includes('Punteggio'));
+  assert.ok(!mount.textContent.includes('✦ 20'));
+});
+
+test('a quiet fit-sort refusal reloads the list once with the default sort', async () => {
+  const scheduled = [];
+  const sorts = [];
+  let hasPlaybook = true;
+  const { mount } = await render((path) => {
+    const sort = new URL(path, 'https://fixture.invalid').searchParams.get('sort');
+    sorts.push(sort);
+    if (!hasPlaybook && sort === 'fit') {
+      throw Object.assign(new Error('no scored customers'), { code: 'CUSTOMER_FIT_SORT_UNAVAILABLE', status: 409 });
+    }
+    return hasPlaybook
+      ? answerWith([{ ...ROW_SCORED, unreadCount: 0 }], FIT_MENUS)
+      : answerWith([{ ...ROW_PLAIN, unreadCount: 0 }], {});
+  }, { punteggio: true }, (fn) => scheduled.push(fn));
+
+  mount.findAll('button').find((button) => button.textContent.includes('Ordina:')).dispatch('click');
+  mount.findAll('button').find((button) => button.getAttribute('data-sort') === 'fit').dispatch('click');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  hasPlaybook = false;
+  for (const refresh of scheduled.splice(0)) refresh();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sorts, ['recent', 'fit', 'fit', 'recent']);
   assert.ok(mount.textContent.includes('Anna Bianchi'));
   assert.ok(!mount.textContent.includes('Punteggio'));
 });

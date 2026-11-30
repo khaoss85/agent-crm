@@ -409,12 +409,7 @@ export function createCustomerListView(deps) {
       data = await client.request(`/api/customer-data/customers?${queryString()}`);
     } catch (error) {
       if (token !== renderToken) return;
-      if (state.sort === 'fit' && error?.code === 'CUSTOMER_FIT_SORT_UNAVAILABLE') {
-        // The selected space or result can lose its score after the menu was
-        // rendered. Recover the list once using its default sort.
-        Object.assign(state, { sort: 'recent', page: 1 });
-        return load();
-      }
+      if (resetUnavailableFitSort(error)) return load();
       // A search the server could not answer in time (503 from the /bo
       // bridge timeout): say what happened and what to do, never a code.
       // Every failed read goes through humanReadError, the timeout too, so
@@ -458,6 +453,12 @@ export function createCustomerListView(deps) {
     }
   }
 
+  function resetUnavailableFitSort(error) {
+    if (state.sort !== 'fit' || error?.code !== 'CUSTOMER_FIT_SORT_UNAVAILABLE') return false;
+    Object.assign(state, { sort: 'recent', page: 1 });
+    return true;
+  }
+
   /** True when the server names read state on the rows (`unreadCount`). */
   const servesReadState = (answer) => Array.isArray(answer?.items)
     && answer.items.some((row) => Number.isFinite(Number(row?.unreadCount)) && row?.unreadCount !== null);
@@ -465,6 +466,11 @@ export function createCustomerListView(deps) {
   const unreadShape = (answer) => JSON.stringify((answer?.items ?? []).map((row) => [
     row?.id, row?.unreadCount ?? null, row?.lastContactAt ?? null,
   ]).concat((answer?.views ?? []).map((view) => [view?.id, view?.count ?? null])));
+
+  /** When fit is offered, the score and its reasons can change independently of messages. */
+  const fitShape = (answer) => answer?.columns?.some(({ id }) => id === 'punteggio')
+    ? JSON.stringify((answer.items ?? []).map(({ fit }) => fit ?? null))
+    : null;
 
   function armRefresh(token) {
     if (!servesReadState(data)) return;
@@ -486,12 +492,14 @@ export function createCustomerListView(deps) {
     const key = filterKey();
     try {
       next = await client.request(`/api/customer-data/customers?${queryString()}`);
-    } catch {
-      if (token === renderToken) armRefresh(token);
+    } catch (error) {
+      if (token !== renderToken) return;
+      if (resetUnavailableFitSort(error)) return load();
+      armRefresh(token);
       return;
     }
     if (token !== renderToken) return;
-    if (unreadShape(next) !== unreadShape(data)) {
+    if (unreadShape(next) !== unreadShape(data) || fitShape(next) !== fitShape(data)) {
       data = next;
       rememberViews(key);
       paint();
