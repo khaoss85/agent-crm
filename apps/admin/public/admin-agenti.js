@@ -1429,6 +1429,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       const unclear = el(documentNode, 'div', 'bo-agent-unclear');
       const proposal = draft.unclear;
       unclear.appendChild(el(documentNode, 'p', null, `${PHRASE_UNCLEAR_NOTE} «${proposal.phrase}»`));
+      if (proposal.costPerRunCents > 0) {
+        unclear.appendChild(el(documentNode, 'p', null, `Costo stimato: ${formatAmount(proposal.costPerRunCents, 'EUR')} a giro.`));
+      }
       const once = uiButton(documentNode, { variant: 'secondary', small: true, label: 'Fallo una volta, adesso', attrs: { type: 'button', 'data-action': 'once' } });
       once.disabled = draft.busy;
       once.addEventListener('click', () => { void sendInstruction(card, proposal); });

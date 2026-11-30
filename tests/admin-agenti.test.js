@@ -320,6 +320,34 @@ test('talking to an agent: 086c6656c5df: a phrase without a schedule waits for c
   assert.ok(text.includes('«occupati dei lead WhatsApp non contattati»'));
 });
 
+test('086c6656c5df: one-time confirmation shows the captured cost for a capped agent', async () => {
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const client = driveClient({ unclearFirst: true, rows: [{ ...RIAGGANCIO,
+    id: 'a72b68fa-90f8-43ec-864a-cfcee16a258d', spendingCapCents: 1000 }] });
+  const view = createAgentiView({ doc, mount, client, spaceId: () => 'presti', now: () => NOW });
+  await view.render();
+  await flush();
+  const phrase = 'prepara il riepilogo dei lead';
+  mount.querySelector('.bo-agent-input').value = phrase;
+  mount.querySelector('.bo-agent-cost').value = '0,45';
+  mount.querySelector('form').dispatch('submit', {});
+  await flush();
+
+  const cost = mount.querySelector('.bo-agent-cost');
+  cost.value = '1,20';
+  cost.dispatch('input', {});
+  assert.match(textOf(mount.querySelector('.bo-agent-unclear')), /0,45 € a giro/);
+  findButton(mount, 'once').dispatch('click', {});
+  await flush();
+
+  const posts = client.calls.filter((call) => call.path === '/api/agents/assign');
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].body.costPerRunCents, 45);
+  assert.equal(posts[1].body.phrase, phrase);
+  assert.equal(posts[1].body.plan.cadence, 'once');
+});
+
 test('without the agents package the screen says so, and writes nothing', async () => {
   const doc = createFakeDocument();
   const mount = createMount();
