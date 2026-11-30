@@ -22,6 +22,7 @@ import {
   readConnectorListSnapshot,
 } from '../apps/admin/public/admin-connectors.js';
 import { parseModuleRoute } from '../apps/admin/public/admin-core.js';
+import { forgetCachedProfile } from '../apps/admin/public/admin-profilo.js';
 import { SETTINGS_AREAS } from '../apps/admin/public/admin-shell.js';
 import { enforceAdminWriteGate } from './helpers/admin-strict-client.js';
 import { createFakeDocument, createMount } from './helpers/fake-dom.js';
@@ -692,6 +693,8 @@ test('Collega re-authorizes with the row adapter, not adapters[0]', async () => 
 
 test('Collegamenti Meta: hidden without connections.meta, Collega rows when the space has Meta', async () => {
   const run = async (profile) => {
+    // Each fixture represents a fresh app start with its own profile.
+    forgetCachedProfile(null);
     const doc = createFakeDocument();
     const mount = createMount();
     const client = stubClient({ schema: { domains: {} }, profile });
