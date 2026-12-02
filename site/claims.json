@@ -2570,11 +2570,11 @@
     },
     {
       "id": "C-20",
-      "text": "The verification gate runs on every push — source checks and then the whole test suite — covering happy paths and the policy boundaries that matter: hostile input, transaction rollback, idempotency, concurrency and immutability among them.",
+      "text": "Pull requests run source checks and tests related to the change. Scheduled or manually dispatched verification on main runs the whole suite in pieces, covering happy paths and policy boundaries such as hostile input, transaction rollback, idempotency, concurrency and immutability.",
       "evidence": {
         "repoFacts": [
-          "measuredAgainst in this file records the run: npm run verify, green, at the commit named there, with a fingerprint of the tests/ tree it was taken over",
-          ".github/workflows/ci.yml runs verify and smoke on push and pull_request, and runs the public-claims gate over full history so the measurement can be traced"
+          "measuredAgainst in this file records the clean-tree measurement from green npm run measure pieces at the named commit, with the fingerprint and per-file test counts for that tests/ tree",
+          ".github/workflows/ci.yml defines the pull-request fast gate, the public-claims gate on main pushes and the scheduled or manually dispatched full measurement and smoke on main"
         ],
         "docs": [
           "docs/QUALITY_GATES.md"
@@ -2584,7 +2584,7 @@
           "rail.scenario_run.implemented=implemented"
         ]
       },
-      "limitation": "A test count measures effort, not correctness — read the adversarial-review categories in docs/QUALITY_GATES.md to see what is actually attacked. Real-browser tests are run manually and are not in CI.",
+      "limitation": "A test count measures effort, not correctness — read the adversarial-review categories in docs/QUALITY_GATES.md to see what is actually attacked. The fast gate also runs a pilot browser check for changes to apps/admin/public/.",
       "surfaces": [
         "site",
         "readme"
