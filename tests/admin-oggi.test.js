@@ -742,6 +742,20 @@ test('1a8f1bff2086: Oggi hides a quoted roster mailbox with a comma in its local
   assert.equal(buildTodayAgenda([labelled], OGGI_NOW, {}, roster)[0].who, labelled.notes);
 });
 
+test('1a8f1bff2086: Oggi hides a quoted roster mailbox enclosed by apostrophes or braces', () => {
+  const ownerMail = '"ops,dispatch"@spazio.it';
+  const roster = [{ email: ownerMail }];
+  const notes = 'Chiede il listino.';
+  const rows = [`'${ownerMail}'`, `{${ownerMail}}.`].flatMap((address) => [
+    { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${address}` },
+    { ...APPT_TODAY, subjectLabel: `Organizzatore: ${address}`, notes },
+  ]);
+  assert.deepEqual(rows.map((row) => buildTodayAgenda([row], OGGI_NOW, {}, roster)[0].who), [null, notes, null, notes]);
+  const customerMail = '"ops,dispatch"@spazio.it.example';
+  const customer = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a {${customerMail}}.` };
+  assert.equal(buildTodayAgenda([customer], OGGI_NOW, {}, roster)[0].who, customer.notes);
+});
+
 test('1a8f1bff2086: Oggi hides the owner email with a comma inside apostrophes', () => {
   const ownerMail = 'titolare@spazio.it';
   const roster = [{ email: ownerMail }];

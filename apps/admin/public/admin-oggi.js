@@ -1228,6 +1228,9 @@ export function buildTodayAgenda(appointments = [], now = new Date(), names = {}
     return parts.some((part) => {
       if (teamMails.has(part)) return true;
       const token = part.replace(/[.!?]+$/, '');
+      // The quoted-local matcher starts at the double quote, after any
+      // opening wrapper. Remove its closing punctuation after the domain.
+      if (token.startsWith('"') && teamMails.has(token.replace(/['}]+$/, ''))) return true;
       const bare = token.replace(/^\{(.*)\}$|^'(.*)'$/, '$1$2');
       return teamMails.has(token) || teamMails.has(bare.replace(/[,.!?;:]+$/, ''));
     });
