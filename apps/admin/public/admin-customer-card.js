@@ -1113,13 +1113,14 @@ const NOTE_TOO_LONG = `La nota è troppo lunga: al massimo ${NOTE_MAX} caratteri
 
 /**
  * Device dictation for the post-call voice note (voce 5036bc435465): the
- * browser's own speech recognition (voce 8f1dbd7a3c5e: the Web Speech API
- * sends the audio to the browser's recognition service for transcription,
- * so the panel privacy line says so). Answers null (like the probe) where
+ * browser's own speech recognition (voce 8f1dbd7a3c5e: the browser can
+ * transcribe locally or send audio to a remote recognition service).
+ * Answers null (like the probe) where
  * the browser has no recognition; otherwise a `{ stop }` handle delivering
  * said text to `hooks.onText`, recognition errors to `hooks.onError`
  * ('denied' for a refused microphone, 'unavailable' where no microphone
- * can be opened) and the end to `hooks.onEnd`.
+ * can be opened, 'service-blocked' for a refused recognition service)
+ * and the end to `hooks.onEnd`.
  * @param {any} docNode @param {{ onText?: (text: string) => void, onEnd?: () => void, onError?: (kind: string) => void, probe?: boolean }} [hooks]
  */
 export function defaultDeviceDictate(docNode, hooks = {}) {
@@ -1155,7 +1156,8 @@ export function defaultDeviceDictate(docNode, hooks = {}) {
     // Voce 8f1dbd7a3c5e: a refused microphone is not a silent stop — the
     // panel must say the microphone is blocked and how to go on.
     const code = typeof event?.error === 'string' ? event.error : '';
-    if (code === 'not-allowed' || code === 'service-not-allowed') hooks?.onError?.('denied');
+    if (code === 'not-allowed') hooks?.onError?.('denied');
+    else if (code === 'service-not-allowed') hooks?.onError?.('service-blocked');
     else if (code === 'audio-capture') hooks?.onError?.('unavailable');
     hooks?.onEnd?.();
   };
@@ -5431,11 +5433,10 @@ export function createCustomerCardView(deps) {
       const buildVoicePanel = () => {
         const voiceHead = el('div', 'bo-voice-head');
         voiceHead.appendChild(el('p', 'bo-voice-kicker', 'Nota della chiamata'));
-        // Voce 8f1dbd7a3c5e: the privacy line is true for the engine used —
-        // the Web Speech API sends the audio to the browser's recognition
-        // service, so the panel says so instead of promising on-device.
+        // Voce 8f1dbd7a3c5e: the Web Speech API lets the browser choose
+        // between local and remote recognition.
         voiceHead.appendChild(el('p', 'bo-muted bo-voice-privacy',
-          'Dopo la chiamata detta com’è andata: il browser manda l’audio al suo servizio di trascrizione e ti ridà il testo, che resta qui finché non lo salvi.'));
+          'Il browser trascrive l’audio sul dispositivo oppure può inviarlo a un servizio di trascrizione online.'));
         voicePanel.appendChild(voiceHead);
         const composer = el('div', 'bo-voice-composer');
         const voiceBar = el('div', 'bo-voice-bar');
@@ -5501,6 +5502,8 @@ export function createCustomerCardView(deps) {
                   dictateState.textContent = 'Il microfono è bloccato: abilitalo per questo sito nelle impostazioni del browser, oppure scrivi qui sotto.';
                 } else if (dictateError === 'unavailable') {
                   dictateState.textContent = 'Nessun microfono disponibile: scrivi qui sotto.';
+                } else if (dictateError === 'service-blocked') {
+                  dictateState.textContent = 'Il browser ha bloccato il servizio di dettatura: scrivi qui sotto.';
                 } else if (dictateState.textContent === 'Detto… premi Stop quando hai finito.') {
                   dictateState.textContent = 'Dettato fermo: controlla il testo qui sotto.';
                 }
