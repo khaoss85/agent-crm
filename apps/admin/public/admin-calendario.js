@@ -5217,34 +5217,23 @@ export function createCalendarioView(deps) {
       // passate» for a begun hour, «già occupato» only when the server
       // answered the step held or a booking overlaps it (review #735).
       const timedAt = typeof draft.startsAt === 'string' && !draftDayOnly(draft) ? Date.parse(draft.startsAt) : NaN;
-      const exactSlot = Number.isFinite(timedAt)
-        ? ranked.find((slot) => Date.parse(String(slot?.startsAt ?? '')) === timedAt) ?? null
-        : null;
-      // The exact proposal carries the draft end, which may differ from the
-      // search step end. Check the interval the operator would confirm.
-      const timedProposal = exactSlot ? { ...exactSlot, endsAt: draft.endsAt ?? exactSlot.endsAt } : null;
-      const exact = timedProposal && proposalWithinGrid(timedProposal.startsAt, timedProposal.endsAt)
-        ? timedProposal : null;
-      // backlog:0a57d7b520ef (review accordo-muse-review Bondarenko#1164 P1): exact
-      // is searched inside ranked, which the grid cut already trimmed — a free
-      // timed step outside 09:00–18:00 would silently become day-time
-      // alternatives with no note while the form still prefills the out-of-grid
-      // hour. Read the step on the pre-filter day list instead: when the timed
-      // hour is free but outside the grid, propose zero slots with a dedicated
-      // note (never the day list, never the generic «nessuno slot libero»).
-      const stepOf = Number.isFinite(timedAt) && !exact
+      // backlog:0a57d7b520ef (#1164): match the server step before clipping
+      // to the grid. A shorter appointment can end by closing even when the
+      // server's search step extends past it.
+      const stepOf = Number.isFinite(timedAt) && timedAt >= nowMs
         ? onDay.find((slot) => Date.parse(String(slot?.startsAt ?? '')) === timedAt) ?? null
         : null;
-      const draftStep = stepOf
-        ? { startsAt: draft.startsAt, endsAt: draft.endsAt ?? stepOf.endsAt }
+      const timedProposal = stepOf ? { ...stepOf, endsAt: draft.endsAt ?? stepOf.endsAt } : null;
+      const freeTimedProposal = stepOf && timedProposal
+        && Date.parse(timedProposal.endsAt) <= Date.parse(stepOf.endsAt)
+        && dropHeldOverlaps([timedProposal], heldWeek, searchIds).length > 0
+        ? timedProposal
         : null;
-      timedOutOfGridFree = Boolean(
-        Number.isFinite(timedAt) && !exact && stepOf && draftStep
-        && timedAt >= nowMs
-        && (!proposalWithinGrid(stepOf.startsAt, stepOf.endsAt)
-          || !proposalWithinGrid(draftStep.startsAt, draftStep.endsAt))
-        && dropHeldOverlaps([draftStep], heldWeek, searchIds).length > 0,
-      );
+      const exact = freeTimedProposal && proposalWithinGrid(freeTimedProposal.startsAt, freeTimedProposal.endsAt)
+        ? freeTimedProposal : null;
+      // Keep the dedicated note and empty form hours for a free appointment
+      // whose requested interval itself falls outside the grid (#1164 P1).
+      timedOutOfGridFree = freeTimedProposal !== null && exact === null;
       const proposals = timedOutOfGridFree ? [] : (exact ? [exact] : ranked);
       state.proposals = proposals.slice(0, 24);
       // backlog:a16726b5ea76 (review accordo-muse-review #1047 P1): with
@@ -5259,7 +5248,7 @@ export function createCalendarioView(deps) {
         takenNote = `Le ${romeTime(draft.startsAt) ?? ''} sono fuori dall'orario mostrato (09:00–18:00)`;
       } else if (Number.isFinite(timedAt) && !exact) {
         if (timedAt < nowMs) takenNote = `Le ${romeTime(draft.startsAt) ?? ''} sono già passate`;
-        else if (!stepOf || !draftStep || dropHeldOverlaps([draftStep], heldWeek, searchIds).length === 0) {
+        else {
           takenNote = `Alle ${romeTime(draft.startsAt) ?? ''} ${memberLabelFor(member, parseMemberFilter(state.memberFilter), state.members)} è già occupato`;
         }
       }

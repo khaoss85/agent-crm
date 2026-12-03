@@ -111,6 +111,28 @@ test("a free timed draft crossing 18:00 gets the out-of-hours note and empty for
   assert.equal(field(mount, "end").value, "");
 });
 
+test('a timed 20-minute appointment fits at 17:40 even when the 30-minute search step crosses closing (backlog:0a57d7b520ef)', async () => {
+  const startsAt = '2026-11-12T16:40:00.000Z';
+  const mount = createMount();
+  const client = phraseClient({
+    draft: { ...DRAFT_19, startsAt, durationMinutes: 20 },
+    slots: [{ startsAt, endsAt: '2026-11-12T17:10:00.000Z' }],
+  });
+  const view = createCalendarioView({ searchDelayMs: 0, doc: createFakeDocument(), mount, client, now: NOW });
+  await askPhrase(view, mount, 'giovedì alle 17:40 per 20 minuti con Guido');
+
+  const search = client.calls.find(({ path }) => path.startsWith('/api/appointments/suggest-slots'));
+  assert.ok(search, 'the draft searches availability');
+  const query = new URL(search.path, 'http://stub.test').searchParams;
+  assert.equal(query.get('from'), startsAt);
+  assert.equal(query.get('to'), '2026-11-12T17:10:00.000Z');
+  assert.equal(query.get('slotMinutes'), '30');
+  assert.deepEqual(slotRows(mount), ['gio 12 nov · 17:40–18:00']);
+  assert.equal(field(mount, 'start').value, '17:40');
+  assert.equal(field(mount, 'end').value, '18:00');
+  assert.ok(!mount.textContent.includes("fuori dall'orario mostrato"));
+});
+
 test('a held timed 19:00 still proposes the free afternoon with «già occupato» (backlog:913c61ec)', async () => {
   const doc = createFakeDocument();
   const mount = createMount();
