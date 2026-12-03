@@ -1221,13 +1221,15 @@ export function buildTodayAgenda(appointments = [], now = new Date(), names = {}
     if (typeof text !== 'string' || teamMails.size === 0) return false;
     const lowered = text.trim().toLowerCase();
     if (teamMails.has(lowered)) return true;
-    // Braces and apostrophes can belong to the local part. Compare the
-    // whole token and remove these characters only as enclosing pairs.
-    return lowered.split(/[\s<>()\[\]",;:«»“”‘’]+/u).some((part) => {
+    // Keep a quoted local part and its domain together. Also keep a comma
+    // (or similar punctuation) inside a pair of enclosing apostrophes.
+    // Other tokens keep their braces and apostrophes until comparison.
+    const parts = lowered.match(/"(?:\\.|[^"\\])*"@[^\s<>()\[\]",;:«»“”‘’]+|'[^\s<>()\[\]",;:«»“”‘’@]+@[^\s<>()\[\]",;:«»“”‘’@']+[,;:]+'(?=$|[\s<>()\[\]",;:.!?«»“”‘’])|[^\s<>()\[\]",;:«»“”‘’]+/gu) ?? [];
+    return parts.some((part) => {
       if (teamMails.has(part)) return true;
       const token = part.replace(/[.!?]+$/, '');
       const bare = token.replace(/^\{(.*)\}$|^'(.*)'$/, '$1$2');
-      return teamMails.has(token) || teamMails.has(bare.replace(/[.!?]+$/, ''));
+      return teamMails.has(token) || teamMails.has(bare.replace(/[,.!?;:]+$/, ''));
     });
   };
   return today.map((row) => {
