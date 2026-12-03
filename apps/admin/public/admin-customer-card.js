@@ -5903,9 +5903,8 @@ export function createCustomerCardView(deps) {
     // backlog:96c7b56001ba: the offer page goes back to this scheda.
     const here = offerCtx && typeof offerCtx.resource === 'string' && typeof offerCtx.id === 'string'
       ? `/cliente/${encodeURIComponent(offerCtx.resource)}/${encodeURIComponent(offerCtx.id)}` : '';
-    const offerHref = offerId !== null
-      ? `#/offerte/${encodeURIComponent(offerId)}${here}`
-      : (quoteOnly !== null ? `#/quotes/${encodeURIComponent(quoteOnly)}` : null);
+    const offerPageHref = offerId !== null ? `#/offerte/${encodeURIComponent(offerId)}${here}` : null;
+    const offerHref = offerPageHref ?? (quoteOnly !== null ? `#/quotes/${encodeURIComponent(quoteOnly)}` : null);
     // Voce 59def6cb805d (C25): the prototype's big amount, read from the
     // server total the profile carries — never summed here. No figure (a
     // recurring quote, a record without a value, an empty draft) shows none.
@@ -6162,21 +6161,19 @@ export function createCustomerCardView(deps) {
       // offerta» linked to the offer page where «Crea un nuovo link» mints
       // a fresh one. Never a toast — the line is the one notice.
       const sayShareLiveLink = () => {
+        if (offerPageHref === null) {
+          sayShare('Il link esiste già ma non è visibile qui. Questo preventivo non è associato a un’offerta.', true);
+          return;
+        }
         shareLine.setAttribute('class', 'field-error offer-share-line');
-        // Reset through textContent (never child-by-child): the text set by
-        // the earlier «Creo il link…» must go too, in every DOM.
         shareLine.textContent = '';
         const [before, after] = OFFER_SHARE_LIVE_LINK_LOST.split('pagina offerta');
-        if (offerHref !== null && after !== undefined) {
-          const open = el('a', 'offer-share-link-open', 'pagina offerta');
-          open.setAttribute('href', offerHref);
-          open.setAttribute('title', 'Apri la pagina offerta');
-          shareLine.appendChild(el('span', undefined, before));
-          shareLine.appendChild(open);
-          shareLine.appendChild(el('span', undefined, after));
-        } else {
-          shareLine.textContent = OFFER_SHARE_LIVE_LINK_LOST;
-        }
+        const open = el('a', 'offer-share-link-open', 'pagina offerta');
+        open.setAttribute('href', offerPageHref);
+        open.setAttribute('title', 'Apri la pagina offerta');
+        shareLine.appendChild(el('span', undefined, before));
+        shareLine.appendChild(open);
+        shareLine.appendChild(el('span', undefined, after));
       };
       /** The pill of the ready link: short label, whole URL only in the href and on the clipboard. @param {string} url */
       const showPill = (url) => {
