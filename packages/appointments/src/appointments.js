@@ -935,9 +935,9 @@ export async function seriesScopeRows(appointments, row, scope) {
 }
 
 /**
- * A linked recurring event belongs to the series head, even when the grid
- * sends the id of a later occurrence. Resolve the existing sync record before
- * writes and share the target between the guard and the post-commit push.
+ * The recurring event is pushed through the head. Older exports could also
+ * link a later occurrence independently: refuse those series before writes
+ * because a head-only push cannot keep the independently linked event in sync.
  */
 async function seriesCalendarTarget(appointments, calendarSync, row, scope, { actor, calendarId, spaceId }) {
   if (!row.seriesKey || !calendarSync) return null;
@@ -952,17 +952,28 @@ async function seriesCalendarTarget(appointments, calendarSync, row, scope, { ac
   const siblings = await appointments.listWhere({ seriesKey: row.seriesKey });
   const head = siblings.find((candidate) => candidate && (candidate.occurrenceIndex === 0 || candidate.occurrenceIndex === '0'));
   if (!head) throw unavailable();
-  let link;
+  let headLink;
+  let linkedLater = false;
   try {
-    const detail = await calendarSync.readAppointmentDetail({ id: head.id, actor });
-    link = detail?.sync;
+    for (const occurrence of siblings) {
+      const detail = await calendarSync.readAppointmentDetail({ id: occurrence.id, actor });
+      const link = detail?.sync;
+      if (typeof link?.googleEventId !== 'string' || link.googleEventId.trim() === '') continue;
+      if (occurrence.id !== head.id) {
+        linkedLater = true;
+        break;
+      }
+      headLink = link;
+    }
   } catch (error) {
-    const code = typeof error?.code === 'string' ? error.code : 'APPOINTMENTS_CALENDAR_READ_FAILED';
+    const code = typeof error?.code === 'string' && error.code.trim() !== ''
+      ? error.code
+      : 'APPOINTMENTS_CALENDAR_READ_FAILED';
     console.error(`[accordo] appointments series calendar detail unreadable: code=${code} spaceId=${spaceId ?? 'none'}`);
     throw unavailable();
   }
-  const linked = typeof link?.googleEventId === 'string' && link.googleEventId.trim() !== '';
-  if (!linked) {
+  if (linkedLater) throw unavailable();
+  if (!headLink) {
     // Exporting a new recurring event requires recurrence-aware sync.
     if (calendarId !== null) throw unavailable();
     return null;
@@ -973,9 +984,10 @@ async function seriesCalendarTarget(appointments, calendarSync, row, scope, { ac
       { code: 'APPOINTMENTS_SERIES_SCOPE_NOT_SYNCED', status: 409, details: { scope } },
     );
   }
-  const linkedCalendar = link.calendarId;
+  const linkedCalendar = headLink.calendarId;
   if (typeof linkedCalendar !== 'string' || linkedCalendar.trim() === ''
-    || (calendarId !== null && calendarId !== linkedCalendar) || link.pending
+    || (calendarId !== null && calendarId !== linkedCalendar) || headLink.pending
+    || typeof head.sourceKey !== 'string' || head.sourceKey.trim() === ''
     || typeof calendarSync.pushAppointment !== 'function') throw unavailable();
   return { calendarId: linkedCalendar, sourceKey: head.sourceKey };
 }
@@ -2137,6 +2149,7 @@ export async function rescheduleAppointment(context, request) {
       const code = typeof error?.code === 'string' && error.code !== ''
         ? error.code
         : 'APPOINTMENTS_CALENDAR_PUSH_FAILED';
+      console.error(`[accordo] appointments reschedule calendar push failed: code=${code} spaceId=${spaceId ?? 'none'}`);
       pushError = Object.freeze({ code });
     }
   } else if (!first.seriesKey && typeof context?.calendarSync?.readAppointmentDetail === 'function'
@@ -2378,6 +2391,7 @@ export async function cancelAppointment(context, request) {
       const code = typeof error?.code === 'string' && error.code !== ''
         ? error.code
         : 'APPOINTMENTS_CALENDAR_PUSH_FAILED';
+      console.error(`[accordo] appointments cancel calendar push failed: code=${code} spaceId=${spaceId ?? 'none'}`);
       pushError = Object.freeze({ code });
     }
   } else if (!first.seriesKey && typeof calendarSync?.readAppointmentDetail === 'function'
