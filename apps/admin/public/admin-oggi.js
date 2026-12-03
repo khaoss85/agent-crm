@@ -1221,11 +1221,13 @@ export function buildTodayAgenda(appointments = [], now = new Date(), names = {}
     if (typeof text !== 'string' || teamMails.size === 0) return false;
     const lowered = text.trim().toLowerCase();
     if (teamMails.has(lowered)) return true;
-    // Keep mailbox characters intact and compare whole tokens. A straight
-    // apostrophe can be part of the mailbox or a pair of enclosing quotes.
-    return lowered.split(/[\s<>()\[\]{}",;:«»“”‘’]+/u).some((part) => {
-      const bare = part.replace(/^'(.*)'[.!?]*$/, '$1');
-      return teamMails.has(part) || teamMails.has(bare.replace(/['.!?]+$/, ''));
+    // Braces and apostrophes can belong to the local part. Compare the
+    // whole token and remove these characters only as enclosing pairs.
+    return lowered.split(/[\s<>()\[\]",;:«»“”‘’]+/u).some((part) => {
+      if (teamMails.has(part)) return true;
+      const token = part.replace(/[.!?]+$/, '');
+      const bare = token.replace(/^\{(.*)\}$|^'(.*)'$/, '$1$2');
+      return teamMails.has(token) || teamMails.has(bare.replace(/[.!?]+$/, ''));
     });
   };
   return today.map((row) => {
