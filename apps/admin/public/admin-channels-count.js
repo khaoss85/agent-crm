@@ -60,9 +60,8 @@ export function channelMark(channel) {
 /**
  * The one fixed direction line per channel (backlog:6d0df351): the same
  * line on Connettori, Stato sync and Personalizzazione — Telegram reads
- * `↔ bidirezionale` everywhere. `sms` reads `↔ bidirezionale` too
- * (backlog:58f27bf6e757): the Connettori detail syncLines say «Nuovi SMS
- * in arrivo e in uscita», so Stato sync paints the same line.
+ * `↔ bidirezionale` everywhere. The channel matrix leaves SMS direction
+ * undeclared, so it uses the unknown fallback (backlog:58f27bf6e757).
  */
 export const CHANNEL_DIRECTION_LINES = Object.freeze({
   whatsapp: '↔ bidirezionale',
@@ -75,7 +74,6 @@ export const CHANNEL_DIRECTION_LINES = Object.freeze({
   tiktok: '← in entrata',
   'site-form': '← in entrata',
   stripe: '↔ pagamenti e link',
-  sms: '↔ bidirezionale',
 });
 
 /**
