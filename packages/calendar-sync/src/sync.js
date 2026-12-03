@@ -1726,6 +1726,25 @@ export function createCalendarSyncOperations(options = {}) {
     },
 
     /**
+     * Internal composition seam for the appointments series guard. The caller
+     * supplies source keys from rows it already resolved in this runtime.
+     * @param {string[]} sourceKeys
+     */
+    async readScopedAppointmentLinks(sourceKeys) {
+      if (!Array.isArray(sourceKeys) || sourceKeys.length === 0 || sourceKeys.length > 365
+        || sourceKeys.some((key) => typeof key !== 'string' || key.trim() === '' || key.length > 200)) {
+        throw new ValidationError('Expected source keys for one appointment series', { field: 'sourceKeys' });
+      }
+      const rows = await links.listWhere({ appointmentSourceKey: [...new Set(sourceKeys)] });
+      return Object.freeze(rows.map((link) => Object.freeze({
+        appointmentSourceKey: link.appointmentSourceKey,
+        calendarId: link.calendarId,
+        googleEventId: link.googleEventId,
+        pending: link.pendingRemote !== null && link.pendingRemote !== undefined,
+      })));
+    },
+
+    /**
      * The BO-F3-01 event detail ("07 Calendario"): one appointment row with
      * its origin and its sync state. Origin is the stored source package —
      * `calendar-sync` rows were imported from Google, every other source

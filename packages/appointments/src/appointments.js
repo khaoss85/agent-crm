@@ -945,7 +945,8 @@ async function seriesCalendarTarget(appointments, calendarSync, row, scope, { ac
     'Sincronizzazione della serie non disponibile: controlla il collegamento a Google Calendar e riprova.',
     { code: 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE', status: 409 },
   );
-  if (typeof calendarSync.readAppointmentDetail !== 'function') {
+  const readScopedLinks = calendarSync.readScopedAppointmentLinks;
+  if (typeof readScopedLinks !== 'function' && typeof calendarSync.readAppointmentDetail !== 'function') {
     if (calendarId !== null || typeof calendarSync.pushAppointment === 'function') throw unavailable();
     return null;
   }
@@ -955,15 +956,37 @@ async function seriesCalendarTarget(appointments, calendarSync, row, scope, { ac
   let headLink;
   let linkedLater = false;
   try {
-    for (const occurrence of siblings) {
-      const detail = await calendarSync.readAppointmentDetail({ id: occurrence.id, actor });
-      const link = detail?.sync;
-      if (typeof link?.googleEventId !== 'string' || link.googleEventId.trim() === '') continue;
-      if (occurrence.id !== head.id) {
-        linkedLater = true;
-        break;
+    if (typeof readScopedLinks === 'function') {
+      const scopeKeys = new Set(siblings.map(({ sourceKey }) => {
+        if (safeText(sourceKey, 'sourceKey', MAX_SOURCE_KEY) !== sourceKey) throw unavailable();
+        return sourceKey;
+      }));
+      if (scopeKeys.size !== siblings.length || !scopeKeys.has(row.sourceKey)) throw unavailable();
+      const links = await readScopedLinks.call(calendarSync, [...scopeKeys]);
+      if (!Array.isArray(links) || links.some((link) => !scopeKeys.has(link?.appointmentSourceKey))) {
+        throw unavailable();
       }
-      headLink = link;
+      for (const link of links) {
+        if (typeof link.googleEventId !== 'string' || link.googleEventId.trim() === '') throw unavailable();
+        if (link.appointmentSourceKey !== head.sourceKey) {
+          linkedLater = true;
+          break;
+        }
+        // Multiple provider events for the head are ambiguous too.
+        if (headLink) throw unavailable();
+        headLink = link;
+      }
+    } else {
+      for (const occurrence of siblings) {
+        const detail = await calendarSync.readAppointmentDetail({ id: occurrence.id, actor });
+        const link = detail?.sync;
+        if (typeof link?.googleEventId !== 'string' || link.googleEventId.trim() === '') continue;
+        if (occurrence.id !== head.id) {
+          linkedLater = true;
+          break;
+        }
+        headLink = link;
+      }
     }
   } catch (error) {
     const code = typeof error?.code === 'string' && error.code.trim() !== ''

@@ -1217,3 +1217,74 @@ test('i days vengono rifiutati su ogni regola, mai ignorati (backlog:573a1e85942
     );
   }
 });
+
+test('series calendar guard does one batch read at the supported maximum', async () => {
+  const service = fakeAppointments();
+  const batches = [];
+  let reads = 0;
+  let pushes = 0;
+  const calendarSync = {
+    async readScopedAppointmentLinks(keys) {
+      batches.push(keys);
+      return [];
+    },
+    async readAppointmentDetail() {
+      reads += 1;
+      return {};
+    },
+    async pushAppointment() { pushes += 1; },
+  };
+  const context = { ...contextFor(service), calendarSync };
+  const booked = await bookAppointment(context, booking({ recurrence: { kind: 'daily', count: 365 } }));
+  await cancelAppointment(context, { id: booked.occurrences[364].id, scope: 'single', reason: 'locale' });
+  assert.equal(batches.length, 1);
+  assert.deepEqual(batches[0], booked.occurrences.map(({ sourceKey }) => sourceKey));
+  assert.equal(reads, 0);
+  assert.equal(pushes, 0);
+  assert.equal(service.rows.filter(({ status }) => status === 'cancelled').length, 1);
+});
+
+test('batch series calendar guard refuses a separately linked occurrence before local writes', async () => {
+  const service = fakeAppointments();
+  const batches = [];
+  let pushes = 0;
+  const calendarSync = {
+    async readScopedAppointmentLinks(keys) {
+      batches.push(keys);
+      return [{ appointmentSourceKey: keys[1], calendarId: 'legacy', googleEventId: 'event-2' }];
+    },
+    async pushAppointment() { pushes += 1; },
+  };
+  const context = { ...contextFor(service), calendarSync };
+  const booked = await bookAppointment(context, booking({ recurrence: { kind: 'weekly', count: 3 } }));
+  await assert.rejects(
+    cancelAppointment(context, { id: booked.occurrences[1].id, scope: 'all', reason: 'legacy' }),
+    (error) => error.code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE' && error.status === 409,
+  );
+  assert.equal(batches.length, 1);
+  assert.equal(pushes, 0);
+  assert.deepEqual(service.rows.map(({ status }) => status), ['booked', 'booked', 'booked']);
+});
+
+
+test('an unreadable or incoherent batch refuses series cancellation before any writes', async () => {
+  const invalidReads = [
+    async () => { throw Object.assign(new Error('read failed'), { code: 'LINK_READ_FAILED' }); },
+    async () => [{ appointmentSourceKey: 'fixture:unrelated', googleEventId: 'event-2' }],
+    async ([head]) => [{ appointmentSourceKey: head, calendarId: 'calendar', googleEventId: '' }],
+    async ([head]) => [{ appointmentSourceKey: head, calendarId: 'calendar', googleEventId: 'event-1', pending: true }],
+  ];
+  for (const readScopedAppointmentLinks of invalidReads) {
+    const service = fakeAppointments();
+    const context = {
+      ...contextFor(service),
+      calendarSync: { readScopedAppointmentLinks, pushAppointment: () => assert.fail('unexpected push') },
+    };
+    const booked = await bookAppointment(context, booking({ recurrence: { kind: 'weekly', count: 3 } }));
+    await assert.rejects(
+      cancelAppointment(context, { id: booked.occurrences[1].id, scope: 'all', reason: 'unsafe link' }),
+      (error) => error.code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE' && error.status === 409,
+    );
+    assert.deepEqual(service.rows.map(({ status }) => status), ['booked', 'booked', 'booked']);
+  }
+});
