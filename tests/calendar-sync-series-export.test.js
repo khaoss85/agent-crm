@@ -325,3 +325,78 @@ test('pushSeries under a foreign or revoked grant refuses before any provider ca
   );
   assert.equal(ctx.provider.eventCount(CAL), 0);
 });
+
+test('series cancellation reads persisted links in one batch and refuses separately linked siblings', async (t) => {
+  const { bookAppointment, cancelAppointment } = await import('../packages/appointments/src/appointments.js');
+  for (const independentLink of [false, true]) {
+    const scenario = independentLink ? 'legacy Google link on a sibling' : 'recurring event on the head only';
+    await t.test(scenario, async (subtest) => {
+      const ctx = setup();
+      subtest.after(() => ctx.close());
+      const appointmentContext = {
+        modules: ctx.modules,
+        actor: ACTOR,
+        consumer: 'host',
+        now: () => new Date(T0).toISOString(),
+      };
+      const { occurrences } = await bookAppointment(appointmentContext, {
+        sourceKey: 'fixture:series-roundtrip',
+        subject: SUBJECT,
+        teamMemberId: MEMBER,
+        ...SERVICE,
+        startsAt: '2026-10-21T09:00:00.000Z',
+        endsAt: '2026-10-21T10:00:00.000Z',
+        source: { package: 'host', action: 'book' },
+        recurrence: { kind: 'weekly', count: 4 },
+      });
+      const [head, sibling] = occurrences;
+      const exported = await ctx.sync.pushSeries(CAL, head.sourceKey, { recurrence: WEEKLY4 });
+      assert.equal(exported.status, 'exported');
+      let legacy;
+      if (independentLink) {
+        legacy = await ctx.sync.pushAppointment(CAL, sibling.sourceKey);
+        assert.equal(legacy.status, 'exported');
+      }
+      const batches = [];
+      let occurrenceReads = 0;
+      const pushes = [];
+      const calendarSync = {
+        ...(ctx.sync.readScopedAppointmentLinks && {
+          async readScopedAppointmentLinks(keys) {
+            batches.push(keys);
+            return ctx.sync.readScopedAppointmentLinks(keys);
+          },
+        }),
+        async readAppointmentDetail(args) {
+          occurrenceReads += 1;
+          return ctx.sync.readAppointmentDetail(args);
+        },
+        async pushAppointment(calendarId, sourceKey, options) {
+          pushes.push([calendarId, sourceKey]);
+          return ctx.sync.pushAppointment(calendarId, sourceKey, options);
+        },
+      };
+      const cancellation = cancelAppointment({ ...appointmentContext, calendarSync }, {
+        id: sibling.id, scope: 'all', spaceId: 'fixture-space', reason: 'roundtrip',
+      });
+      if (independentLink) {
+        await assert.rejects(cancellation,
+          (error) => error.status === 409 && error.code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE');
+        assert.equal(ctx.appointmentRows().length, 4);
+        assert.ok(ctx.appointmentRows().every(({ status }) => status === 'booked'));
+        assert.notEqual(ctx.provider.getEvent(CAL, exported.eventId).status, 'cancelled');
+        assert.notEqual(ctx.provider.getEvent(CAL, legacy.eventId).status, 'cancelled');
+        assert.deepEqual(pushes, []);
+      } else {
+        await cancellation;
+        assert.equal(ctx.appointmentRows().length, 4);
+        assert.ok(ctx.appointmentRows().every(({ status }) => status === 'cancelled'));
+        assert.equal(ctx.provider.getEvent(CAL, exported.eventId).status, 'cancelled');
+        assert.deepEqual(pushes, [[CAL, head.sourceKey]]);
+      }
+      assert.equal(occurrenceReads, 0, 'series guard used per-occurrence detail');
+      assert.equal(batches.length, 1);
+      assert.deepEqual([...batches[0]].sort(), occurrences.map(({ sourceKey }) => sourceKey).sort());
+    });
+  }
+});

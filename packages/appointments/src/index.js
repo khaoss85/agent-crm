@@ -155,7 +155,7 @@ export {
  *   channels?: { capabilities?: Array<any> },
  *   spacePermissions?: { capabilities?: Array<any> },
  *   llm?: { capabilities?: Array<any> },
- *   calendarSync?: { pushAppointment?: Function, listOwnerBlocks?: Function, readAppointmentDetail?: Function },
+ *   calendarSync?: { pushAppointment?: Function, listOwnerBlocks?: Function, readAppointmentDetail?: Function, readScopedAppointmentLinks?: Function },
  *   config?: Record<string, string>
  * }} [options]
  *   `calendarSync` is the same handover for the owner-block feed
