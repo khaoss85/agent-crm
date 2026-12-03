@@ -11,6 +11,7 @@ import {
   summarizeReportingPeriod,
 } from '../packages/llm/src/reporting-summary.js';
 import { LLM_PURPOSES } from '../packages/llm/src/operations.js';
+import { reportingSummaryFacts } from '../apps/server/src/http-server.js';
 
 /**
  * Reporting AI summary tests (backlog:766e9cf9469e): the two lines at the
@@ -80,6 +81,48 @@ test('the prompt carries the period facts verbatim', async () => {
   assert.ok(prompt.includes('quella prima: 9'), 'the comparison reaches the model');
 });
 
+test('the summary prompt uses the euro amount displayed by the dashboard', async () => {
+  const { facts, counts } = reportingSummaryFacts({
+    currency: 'EUR',
+    team: [{ openCount: 1, openMinor: 10000, wonCount: 1, lostCount: 1 }],
+  });
+  const seen = {};
+  const text = '1 preventivo aperto da 100 €.\nVinta 1 e persa 1.';
+  const result = await summarizeReportingPeriod({
+    complete: fakeComplete({ seen, text }), spaceId: 'presti', actor: ACTOR, facts, counts,
+  });
+  const prompt = seen.request.messages.map((message) => message.content).join('\n');
+  assert.match(prompt, /Preventivi aperti: 1 \(100 €\)/);
+  assert.doesNotMatch(prompt, /10000/);
+  assert.deepEqual(result.lines, text.split('\n'));
+});
+
+test('the summary keeps decimals and currency distinct from raw minor units and counts', async () => {
+  const { facts, counts } = reportingSummaryFacts({
+    currency: 'USD',
+    team: [{ openCount: 1, openMinor: 123456, wonCount: 1 }],
+    forecast: { targetMinor: 200000, closedMinor: 28000, probableMinor: 5950 },
+  });
+  const summarize = (amount) => summarizeReportingPeriod({
+    complete: fakeComplete({ text: `1 preventivo aperto da ${amount}.\nObiettivo 2.000 USD, chiuse e probabili 339,50 USD.` }),
+    spaceId: 'presti', actor: ACTOR, facts, counts,
+  });
+  assert.deepEqual(facts.amounts, ['1.234,56 USD', '2.000 USD', '339,50 USD']);
+  assert.equal((await summarize('1.234,56 USD')).reason, 'ai');
+  for (const amount of ['123456 USD', '1.234,56 €', '1 USD', '-1.234,56 USD', '−1.234,56 USD', '1.234,56']) {
+    assert.deepEqual(await summarize(amount), { lines: null, reason: 'unparseable' }, amount);
+  }
+});
+
+test('an incomplete open amount or forecast omits only the missing monetary fact', () => {
+  const { facts } = reportingSummaryFacts({
+    team: [{ openCount: 1, openMinor: 123 }, { openCount: 1 }],
+    forecast: { targetMinor: 200000, closedMinor: 28000 },
+  });
+  assert.deepEqual(facts.text, ['Preventivi aperti: 2; vinte: 0; perse: 0.', 'Obiettivo 2.000 €.']);
+  assert.deepEqual(facts.amounts, ['2.000 €']);
+});
+
 test('a period with no data calls no model', async () => {
   let called = 0;
   const complete = async () => { called += 1; return { text: ANSWER, dryRun: false }; };
@@ -138,6 +181,25 @@ test('an invented number never reaches the header', async () => {
   });
   assert.equal(invented.lines, null);
   assert.equal(invented.reason, 'unparseable');
+});
+
+test('Italian number words mixed with valid digits keep the computed fallback', async () => {
+  for (const phrase of ['dieci chiusure', 'novantanove vendite', 'centoventitré preventivi', 'duecentomila euro']) {
+    const result = await summarizeReportingPeriod({
+      complete: fakeComplete({ text: `Il periodo ha portato 28 nuovi clienti in 4 settimane.\nUltima settimana 5 contro 9, con ${phrase}.` }),
+      spaceId: 'presti', actor: ACTOR, facts: FACTS, counts: COUNTS,
+    });
+    assert.deepEqual(result, { lines: null, reason: 'unparseable' }, phrase);
+  }
+});
+
+test('decimal separators and negative signs cannot turn a quantity into a valid count', () => {
+  const facts = assertReportingSummaryFacts(FACTS);
+  for (const quantity of ['2,8', '-28', '−28']) {
+    assert.throws(() => parseReportingSummaryResponse(
+      `Nuovi clienti: ${quantity}.\nUltima settimana 5 contro 9.`, facts,
+    ), /invents the number/);
+  }
 });
 
 test('parse refuses anything but exactly two numbered lines', () => {
