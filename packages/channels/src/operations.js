@@ -1798,23 +1798,24 @@ export function createChannelOperations(deps) {
       console.error(`[accordo] channels calendar tally read failed: code=CALENDAR_TALLY_READ_FAILED spaceId=${spaceId}`);
       return null;
     };
-    let listed = null;
+    let pulledByKey;
     try {
-      listed = calendarReads?.({ spaceId }) ?? null;
+      const listed = calendarReads?.({ spaceId }) ?? null;
       if (listed !== null && !Array.isArray(listed)) {
         const then = listed.then;
         if (typeof then === 'function') {
           // Assimilate the captured method without reading the provider's getter again.
           return Promise.resolve({
             then(resolve, reject) { Reflect.apply(then, listed, [resolve, reject]); },
-          }).catch(readFailed)
-            .then((rows) => buildSyncActivity(spaceId, feedLimit, pulledByConnection(rows)));
+          }).then(pulledByConnection).catch(readFailed)
+            .then((byKey) => buildSyncActivity(spaceId, feedLimit, byKey));
         }
       }
+      pulledByKey = pulledByConnection(listed);
     } catch {
-      listed = readFailed();
+      pulledByKey = readFailed();
     }
-    return buildSyncActivity(spaceId, feedLimit, pulledByConnection(listed));
+    return buildSyncActivity(spaceId, feedLimit, pulledByKey);
   }
 
   function buildSyncActivity(spaceId, feedLimit, pulledByKey) {

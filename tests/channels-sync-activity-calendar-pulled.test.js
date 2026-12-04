@@ -146,6 +146,29 @@ test('8d976add: il rifiuto asincrono del tally lascia disponibile la lettura', a
   assert.equal(activity.lastActivityAt, null);
 });
 
+test('8d976add: un getter guasto nelle righe Calendar conserva gli eventi inbox', async (t) => {
+  const { harness } = setup({
+    calendarReads: async () => [{
+      get connectionKey() { throw new Error('riga del provider illeggibile'); },
+    }],
+  });
+  t.after(() => harness.close());
+  const key = await registeredCalendar(harness);
+  const inbox = await harness.register(SPACE, {
+    channel: 'whatsapp', account: '+390212345678', adapter: 'fixture-channel', adapterVersion: 1, secretRef: SECRET_REF,
+  });
+  await harness.activate(SPACE, inbox.connection.sourceKey);
+  const rawBody = fixtureEventBody({ id: 'evt-8d976add-tally-fallback', subject: 'chat-8d976add', seq: 1 });
+  const receipt = await harness.ingest(SPACE, {
+    connectionKey: inbox.connection.sourceKey, rawBody, headers: harness.faults.sign(rawBody),
+  });
+  assert.equal(receipt.effect, 'applied');
+
+  const activity = await harness.ops.readSyncActivity({ spaceId: SPACE });
+  assert.equal(activity.connections.find((row) => row.connectionKey === key).inbox.pulled, 0);
+  assert.equal(activity.connections.find((row) => row.connectionKey === inbox.connection.sourceKey).inbox.received, 1);
+});
+
 test('8d976add: l’operazione composta riceve il tally configurato dal deployment', async (t) => {
   const { harness, calendarAdapter } = setup();
   t.after(() => harness.close());
