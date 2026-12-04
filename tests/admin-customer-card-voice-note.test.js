@@ -103,9 +103,10 @@ const flush = async (rounds = 10) => {
 };
 
 async function open(options = {}) {
-  const { dictate, ...clientOptions } = options;
+  const { dictate, recognition, ...clientOptions } = options;
   const client = fakeClient(clientOptions);
   const doc = createFakeDocument();
+  if (recognition) doc.defaultView = { SpeechRecognition: recognition };
   const mount = createMount();
   const toasts = [];
   const view = createCustomerCardView({
@@ -420,7 +421,7 @@ test('verifica Mac 19/11: only the written parts of the draft land in the note',
 // microfono non concesso il pannello non dice solo «Dettato fermo» — dice
 // che il microfono è bloccato e come andare avanti (abilitarlo o scrivere
 // il testo). Il testo sulla privacy dell'audio è vero per il motore usato
-// (Web Speech API: l'audio va al servizio di trascrizione del browser).
+// (Web Speech API: il browser sceglie dove elaborare l'audio).
 test('8f1dbd7a3c5e: a denied microphone says it is blocked and how to go on, never just «Dettato fermo»', async () => {
   const hooksLog = [];
   const { mount } = await open({ dictate: stubDictate(hooksLog) });
@@ -457,17 +458,31 @@ test('8f1dbd7a3c5e: no microphone hardware says to type instead', async () => {
   );
 });
 
-test('8f1dbd7a3c5e: the privacy line is true for the dictation engine used', async () => {
-  const { mount } = await open();
+test('8f1dbd7a3c5e: the privacy notice explains local and remote browser transcription', async () => {
+  const { mount } = await open({ dictate: stubDictate([]) });
   await openPanel(mount);
-  assert.ok(
-    mount.textContent.includes('il browser manda l’audio al suo servizio di trascrizione'),
-    'the panel says the audio goes to the browser transcription service',
+  assert.equal(
+    mount.querySelector('.bo-voice-privacy')?.textContent,
+    'Il browser trascrive l’audio sul dispositivo oppure può inviarlo a un servizio di trascrizione online.',
   );
-  assert.ok(
-    !mount.textContent.includes('L’audio non lascia mai il dispositivo'),
-    'no false on-device promise for the Web Speech API engine',
+});
+
+test('8f1dbd7a3c5e: a blocked recognition service offers typing without blaming the microphone', async () => {
+  let captured;
+  class FakeRecognition {
+    constructor() { captured = this; }
+    start() {}
+  }
+  const { mount } = await open({ recognition: FakeRecognition });
+  await openPanel(mount);
+  byAction(mount, 'dictate-start').listeners.click[0]();
+  captured.onerror({ error: 'service-not-allowed' });
+  captured.onend();
+  assert.equal(
+    mount.querySelector('.bo-voice-state')?.textContent,
+    'Il browser ha bloccato il servizio di dettatura: scrivi qui sotto.',
   );
+  assert.equal(byAction(mount, 'dictate-start').textContent, 'Detta');
 });
 
 test('8f1dbd7a3c5e: device dictation maps recognition errors to denied and unavailable', () => {
