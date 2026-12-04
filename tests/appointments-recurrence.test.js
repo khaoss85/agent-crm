@@ -994,12 +994,74 @@ test('annullo senza «calendar»: la serie locale passa, quella collegata rifiut
   assert.deepEqual(linkedPushes, [], 'nessuna push su un rifiuto');
 });
 
+test('un link Google su una occorrenza successiva blocca modifica e annullo di serie', async () => {
+  const service = fakeAppointments();
+  const booked = await bookAppointment(contextFor(service), booking({ recurrence: { kind: 'weekly', count: 3 } }));
+  const [head, , linked] = booked.occurrences;
+  const before = service.rows.map((row) => ({ ...row }));
+  const context = {
+    ...contextFor(service),
+    calendarSync: {
+      async readAppointmentDetail({ id }) {
+        return { sync: id === linked.id ? { calendarId: 'cal-1', googleEventId: 'cal-1:legacy-event' } : null };
+      },
+      async pushAppointment() { assert.fail('una serie con link fuori dalla testa non va spinta'); },
+    },
+  };
+  const refused = (error) => error.status === 409
+    && error.code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE'
+    && /Google Calendar/.test(error.message);
+  for (const scope of ['single', 'following', 'all']) {
+    // Anche una richiesta che nomina un'altra riga deve trovare il link.
+    await assert.rejects(rescheduleAppointment(context, {
+      id: head.id,
+      startsAt: '2026-11-17T17:00:00.000Z',
+      endsAt: '2026-11-17T18:00:00.000Z',
+      scope,
+      spaceId: SPACE,
+    }), refused);
+    await assert.rejects(cancelAppointment(context, {
+      id: linked.id, scope, reason: 'serie finita', spaceId: SPACE,
+    }), refused);
+    assert.deepEqual(service.rows, before);
+  }
+});
+
+for (const operation of ['reschedule', 'cancel']) {
+  test(`il push automatico di serie fallito registra codice e spazio (${operation})`, async (t) => {
+    const service = fakeAppointments();
+    const booked = await bookAppointment(contextFor(service), booking({ recurrence: { kind: 'weekly', count: 3 } }));
+    const log = t.mock.method(console, 'error', () => {});
+    const context = {
+      ...contextFor(service),
+      calendarSync: {
+        readAppointmentDetail: seriesDetail(service),
+        async pushAppointment() { throw new AppError('private provider text', { code: 'GOOGLE_PUSH_FAILED' }); },
+      },
+    };
+    const input = { id: booked.occurrences[1].id, scope: 'all', spaceId: SPACE };
+    const result = operation === 'reschedule'
+      ? await rescheduleAppointment(context, {
+        ...input, startsAt: '2026-11-24T17:00:00.000Z', endsAt: '2026-11-24T18:00:00.000Z',
+      })
+      : await cancelAppointment(context, { ...input, reason: 'serie finita' });
+    assert.deepEqual(result.pushError, { code: 'GOOGLE_PUSH_FAILED' });
+    assert.equal(result.occurrences.length, 3);
+    assert.deepEqual(log.mock.calls.map(({ arguments: args }) => args), [
+      [`[accordo] appointments ${operation} calendar push failed: code=GOOGLE_PUSH_FAILED spaceId=${SPACE}`],
+    ]);
+  });
+}
+
 test('un errore nella lettura del link Google ferma la serie prima di scrivere (backlog:573a1e85942f)', async () => {
   const service = fakeAppointments();
   const context = {
     ...contextFor(service),
     calendarSync: {
-      async readAppointmentDetail() { throw new AppError('read failed', { code: 'DETAIL_UNAVAILABLE' }); },
+      async readAppointmentDetail({ id }) {
+        if (id === service.rows[1].id) throw new AppError('read failed', { code: 'DETAIL_UNAVAILABLE' });
+        return { sync: null };
+      },
       async pushAppointment() { assert.fail('no push after a failed read'); },
     },
   };
@@ -1153,5 +1215,76 @@ test('i days vengono rifiutati su ogni regola, mai ignorati (backlog:573a1e85942
       (error) => error.details?.field === 'recurrence',
       `days su ${rule.kind} rifiutato`,
     );
+  }
+});
+
+test('series calendar guard does one batch read at the supported maximum', async () => {
+  const service = fakeAppointments();
+  const batches = [];
+  let reads = 0;
+  let pushes = 0;
+  const calendarSync = {
+    async readScopedAppointmentLinks(keys) {
+      batches.push(keys);
+      return [];
+    },
+    async readAppointmentDetail() {
+      reads += 1;
+      return {};
+    },
+    async pushAppointment() { pushes += 1; },
+  };
+  const context = { ...contextFor(service), calendarSync };
+  const booked = await bookAppointment(context, booking({ recurrence: { kind: 'daily', count: 365 } }));
+  await cancelAppointment(context, { id: booked.occurrences[364].id, scope: 'single', reason: 'locale' });
+  assert.equal(batches.length, 1);
+  assert.deepEqual(batches[0], booked.occurrences.map(({ sourceKey }) => sourceKey));
+  assert.equal(reads, 0);
+  assert.equal(pushes, 0);
+  assert.equal(service.rows.filter(({ status }) => status === 'cancelled').length, 1);
+});
+
+test('batch series calendar guard refuses a separately linked occurrence before local writes', async () => {
+  const service = fakeAppointments();
+  const batches = [];
+  let pushes = 0;
+  const calendarSync = {
+    async readScopedAppointmentLinks(keys) {
+      batches.push(keys);
+      return [{ appointmentSourceKey: keys[1], calendarId: 'legacy', googleEventId: 'event-2' }];
+    },
+    async pushAppointment() { pushes += 1; },
+  };
+  const context = { ...contextFor(service), calendarSync };
+  const booked = await bookAppointment(context, booking({ recurrence: { kind: 'weekly', count: 3 } }));
+  await assert.rejects(
+    cancelAppointment(context, { id: booked.occurrences[1].id, scope: 'all', reason: 'legacy' }),
+    (error) => error.code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE' && error.status === 409,
+  );
+  assert.equal(batches.length, 1);
+  assert.equal(pushes, 0);
+  assert.deepEqual(service.rows.map(({ status }) => status), ['booked', 'booked', 'booked']);
+});
+
+
+test('an unreadable or incoherent batch refuses series cancellation before any writes', async () => {
+  const invalidReads = [
+    async () => { throw Object.assign(new Error('read failed'), { code: 'LINK_READ_FAILED' }); },
+    async () => [{ appointmentSourceKey: 'fixture:unrelated', googleEventId: 'event-2' }],
+    async ([head]) => [{ appointmentSourceKey: head, calendarId: 'calendar', googleEventId: '' }],
+    async ([head]) => [{ appointmentSourceKey: head, calendarId: 'calendar', googleEventId: 'event-1', pending: true }],
+  ];
+  for (const readScopedAppointmentLinks of invalidReads) {
+    const service = fakeAppointments();
+    const context = {
+      ...contextFor(service),
+      calendarSync: { readScopedAppointmentLinks, pushAppointment: () => assert.fail('unexpected push') },
+    };
+    const booked = await bookAppointment(context, booking({ recurrence: { kind: 'weekly', count: 3 } }));
+    await assert.rejects(
+      cancelAppointment(context, { id: booked.occurrences[1].id, scope: 'all', reason: 'unsafe link' }),
+      (error) => error.code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE' && error.status === 409,
+    );
+    assert.deepEqual(service.rows.map(({ status }) => status), ['booked', 'booked', 'booked']);
   }
 });

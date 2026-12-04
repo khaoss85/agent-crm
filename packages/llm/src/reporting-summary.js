@@ -15,7 +15,7 @@ import { ValidationError } from '../../core/index.js';
  *   passes one purpose and reads one result, adding no second billing path;
  * - the dashboard numbers stay the analytics registry's: the caller (the
  *   reporting route, which already reads them) hands over facts and the
- *   integers the answer may echo, preformatted with the registry's
+ *   counts and amounts the answer may echo, preformatted with the registry's
  *   `formatMinor`, so this module imports no analytics and invents no
  *   format of its own.
  *
@@ -93,14 +93,34 @@ function assertSummaryIntegers(integers) {
   return seen;
 }
 
+// Reporting writes Italian currency tokens such as "1.000,25 €" and
+// "100 USD". Preserve the sign, decimal comma and currency when comparing.
+const DISPLAY_AMOUNT = /^-?\d+(?:\.\d{3})*(?:,\d{2})? (?:€|[A-Z]{3})$/u;
+const RESPONSE_NUMBER = /([+−-]?\p{Nd}+(?:[.,]\p{Nd}+)*)(?:[ \u00a0]*(€|euro(?!\p{L})|[A-Z]{3}(?!\p{L})))?/gu;
+const DISPLAY_INTEGER = /^-?\d+(?:\.\d{3})*$/u;
+
+// Reject Italian cardinal words, including joined forms such as
+// "ventotto" and "duecentomila". "un" and "una" are ambiguous with
+// indefinite articles, so the prompt asks the model to avoid both.
+const ITALIAN_CARDINAL = /^(?:(?:zero|un[oa]?|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici|tredici|quattordici|quindici|sedici|diciassette|diciotto|diciannove|vent[io]?|trent[ao]?|quarant[ao]?|cinquant[ao]?|sessant[ao]?|settant[ao]?|ottant[ao]?|novant[ao]?|cent[oa]?|mille|mila|milion[ei]|miliard[oi]))+$/u;
+
+/** @param {unknown} amounts */
+function assertSummaryAmounts(amounts) {
+  if (!Array.isArray(amounts) || amounts.length > REPORTING_SUMMARY_MAX_FACTS
+      || amounts.some((amount) => typeof amount !== 'string' || !DISPLAY_AMOUNT.test(amount))) {
+    throw new ValidationError('reporting summary amounts must use the dashboard currency format', { field: 'amounts' });
+  }
+  return new Set(/** @type {string[]} */ (amounts));
+}
+
 /**
- * @param {{ text?: unknown, integers?: unknown }} facts
+ * @param {{ text?: unknown, integers?: unknown, amounts?: unknown }} facts
  */
 export function assertReportingSummaryFacts(facts) {
   if (facts === null || facts === undefined || typeof facts !== 'object' || Array.isArray(facts)) {
     throw new ValidationError('reporting summary facts must be an object', { field: 'facts' });
   }
-  const { text, integers } = /** @type {{ text?: unknown, integers?: unknown }} */ (facts);
+  const { text, integers, amounts } = facts;
   if (!Array.isArray(text) || text.length === 0 || text.length > REPORTING_SUMMARY_MAX_FACTS) {
     throw new ValidationError(
       `reporting summary facts.text must list 1..${REPORTING_SUMMARY_MAX_FACTS} facts`,
@@ -108,7 +128,11 @@ export function assertReportingSummaryFacts(facts) {
     );
   }
   const lines = text.map((entry, index) => summaryText(entry, `facts.text[${index}]`, REPORTING_SUMMARY_MAX_FACT_CHARS));
-  return Object.freeze({ text: Object.freeze(lines), integers: assertSummaryIntegers(integers) });
+  return Object.freeze({
+    text: Object.freeze(lines),
+    integers: assertSummaryIntegers(integers),
+    ...(amounts === undefined ? {} : { amounts: assertSummaryAmounts(amounts) }),
+  });
 }
 
 /**
@@ -126,7 +150,7 @@ export function reportingSummaryHasData(counts) {
 }
 
 /**
- * @param {{ text: readonly string[] }} facts
+ * @param {{ text: readonly string[], integers?: unknown, amounts?: unknown }} facts
  */
 export function buildReportingSummaryPrompt(facts) {
   const checked = assertReportingSummaryFacts(facts);
@@ -134,6 +158,7 @@ export function buildReportingSummaryPrompt(facts) {
   const user = [
     'Riassumi questo periodo del gestionale in ESATTAMENTE due righe di italiano semplice, per l\u2019operatore.',
     'Regole: usa SOLO i numeri scritti qui sotto, senza aggiungerne altri e senza cambiarli;',
+    'scrivi le quantità in cifre, mai in lettere (evita anche un e una). Copia gli importi completi, valuta inclusa.',
     'mai previsioni oltre la stima indicata, mai consigli, mai nomi di persone o canali non elencati.',
     'Prima riga: cosa ha portato il periodo. Seconda riga: il confronto o la previsione.',
     'Dati del periodo:',
@@ -155,11 +180,10 @@ export function buildReportingSummaryPrompt(facts) {
 
 /**
  * Parse the model's answer back into the two header lines. Exactly two
- * non-empty lines; every numeric token must be one of the allowed
- * integers and every line must carry at least one, so a line of pure
- * words with no period number — or a number the period never had —
- * never reaches the header.
- * @param {unknown} text @param {{ text: readonly string[], integers: Set<string> | readonly unknown[] }} facts
+ * non-empty lines, each with a period number. Monetary tokens from the
+ * dashboard must match the displayed amount and currency together.
+ * @param {unknown} text
+ * @param {{ text: readonly string[], integers: Set<string> | readonly unknown[], amounts?: Set<string> }} facts
  */
 export function parseReportingSummaryResponse(text, facts) {
   const cleaned = summaryText(text, 'response', REPORTING_SUMMARY_MAX_LINE_CHARS * 3);
@@ -177,12 +201,21 @@ export function parseReportingSummaryResponse(text, facts) {
     if (line.length > REPORTING_SUMMARY_MAX_LINE_CHARS) {
       throw new ValidationError('reporting summary line exceeds its bound', { field: 'response' });
     }
-    const tokens = line.match(/\d[\d.,]*/g) ?? [];
+    const words = line.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').match(/\p{L}+/gu) ?? [];
+    if (words.some((word) => ITALIAN_CARDINAL.test(word))) {
+      throw new ValidationError('reporting summary line writes a quantity in words', { field: 'response' });
+    }
+    const tokens = [...line.matchAll(RESPONSE_NUMBER)];
     if (tokens.length === 0) {
       throw new ValidationError('reporting summary line names no period number', { field: 'response' });
     }
-    for (const token of tokens) {
-      if (!allowed.has(token.replace(/[.,]/g, ''))) {
+    for (const [token, number, unit] of tokens) {
+      const integer = DISPLAY_INTEGER.test(number) && allowed.has(number.replace(/\./g, ''));
+      const currency = unit === 'EUR' || unit === 'euro' ? '€' : unit;
+      const valid = currency === undefined || facts.amounts === undefined
+        ? integer
+        : facts.amounts.has(`${number} ${currency}`);
+      if (!valid) {
         throw new ValidationError(`reporting summary line invents the number ${token}`, { field: 'response' });
       }
     }
@@ -209,7 +242,7 @@ export const REPORTING_SUMMARY_FALLBACK_REASONS = Object.freeze([
  * function) throws, like the brief.
  *
  * @param {{complete?: unknown, spaceId?: unknown, actor?: unknown, organizationId?: string,
- *   facts: { text?: unknown, integers?: unknown },
+ *   facts: { text?: unknown, integers?: unknown, amounts?: unknown },
  *   counts: { customersTotal?: unknown, openCount?: unknown, wonCount?: unknown, lostCount?: unknown },
  *   maxTokens?: number}} input
  */

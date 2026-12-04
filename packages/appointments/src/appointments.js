@@ -935,9 +935,9 @@ export async function seriesScopeRows(appointments, row, scope) {
 }
 
 /**
- * A linked recurring event belongs to the series head, even when the grid
- * sends the id of a later occurrence. Resolve the existing sync record before
- * writes and share the target between the guard and the post-commit push.
+ * The recurring event is pushed through the head. Older exports could also
+ * link a later occurrence independently: refuse those series before writes
+ * because a head-only push cannot keep the independently linked event in sync.
  */
 async function seriesCalendarTarget(appointments, calendarSync, row, scope, { actor, calendarId, spaceId }) {
   if (!row.seriesKey || !calendarSync) return null;
@@ -945,24 +945,58 @@ async function seriesCalendarTarget(appointments, calendarSync, row, scope, { ac
     'Sincronizzazione della serie non disponibile: controlla il collegamento a Google Calendar e riprova.',
     { code: 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE', status: 409 },
   );
-  if (typeof calendarSync.readAppointmentDetail !== 'function') {
+  const readScopedLinks = calendarSync.readScopedAppointmentLinks;
+  if (typeof readScopedLinks !== 'function' && typeof calendarSync.readAppointmentDetail !== 'function') {
     if (calendarId !== null || typeof calendarSync.pushAppointment === 'function') throw unavailable();
     return null;
   }
   const siblings = await appointments.listWhere({ seriesKey: row.seriesKey });
   const head = siblings.find((candidate) => candidate && (candidate.occurrenceIndex === 0 || candidate.occurrenceIndex === '0'));
   if (!head) throw unavailable();
-  let link;
+  let headLink;
+  let linkedLater = false;
   try {
-    const detail = await calendarSync.readAppointmentDetail({ id: head.id, actor });
-    link = detail?.sync;
+    if (typeof readScopedLinks === 'function') {
+      const scopeKeys = new Set(siblings.map(({ sourceKey }) => {
+        if (safeText(sourceKey, 'sourceKey', MAX_SOURCE_KEY) !== sourceKey) throw unavailable();
+        return sourceKey;
+      }));
+      if (scopeKeys.size !== siblings.length || !scopeKeys.has(row.sourceKey)) throw unavailable();
+      const links = await readScopedLinks.call(calendarSync, [...scopeKeys]);
+      if (!Array.isArray(links) || links.some((link) => !scopeKeys.has(link?.appointmentSourceKey))) {
+        throw unavailable();
+      }
+      for (const link of links) {
+        if (typeof link.googleEventId !== 'string' || link.googleEventId.trim() === '') throw unavailable();
+        if (link.appointmentSourceKey !== head.sourceKey) {
+          linkedLater = true;
+          break;
+        }
+        // Multiple provider events for the head are ambiguous too.
+        if (headLink) throw unavailable();
+        headLink = link;
+      }
+    } else {
+      for (const occurrence of siblings) {
+        const detail = await calendarSync.readAppointmentDetail({ id: occurrence.id, actor });
+        const link = detail?.sync;
+        if (typeof link?.googleEventId !== 'string' || link.googleEventId.trim() === '') continue;
+        if (occurrence.id !== head.id) {
+          linkedLater = true;
+          break;
+        }
+        headLink = link;
+      }
+    }
   } catch (error) {
-    const code = typeof error?.code === 'string' ? error.code : 'APPOINTMENTS_CALENDAR_READ_FAILED';
+    const code = typeof error?.code === 'string' && error.code.trim() !== ''
+      ? error.code
+      : 'APPOINTMENTS_CALENDAR_READ_FAILED';
     console.error(`[accordo] appointments series calendar detail unreadable: code=${code} spaceId=${spaceId ?? 'none'}`);
     throw unavailable();
   }
-  const linked = typeof link?.googleEventId === 'string' && link.googleEventId.trim() !== '';
-  if (!linked) {
+  if (linkedLater) throw unavailable();
+  if (!headLink) {
     // Exporting a new recurring event requires recurrence-aware sync.
     if (calendarId !== null) throw unavailable();
     return null;
@@ -973,9 +1007,10 @@ async function seriesCalendarTarget(appointments, calendarSync, row, scope, { ac
       { code: 'APPOINTMENTS_SERIES_SCOPE_NOT_SYNCED', status: 409, details: { scope } },
     );
   }
-  const linkedCalendar = link.calendarId;
+  const linkedCalendar = headLink.calendarId;
   if (typeof linkedCalendar !== 'string' || linkedCalendar.trim() === ''
-    || (calendarId !== null && calendarId !== linkedCalendar) || link.pending
+    || (calendarId !== null && calendarId !== linkedCalendar) || headLink.pending
+    || typeof head.sourceKey !== 'string' || head.sourceKey.trim() === ''
     || typeof calendarSync.pushAppointment !== 'function') throw unavailable();
   return { calendarId: linkedCalendar, sourceKey: head.sourceKey };
 }
@@ -2137,6 +2172,7 @@ export async function rescheduleAppointment(context, request) {
       const code = typeof error?.code === 'string' && error.code !== ''
         ? error.code
         : 'APPOINTMENTS_CALENDAR_PUSH_FAILED';
+      console.error(`[accordo] appointments reschedule calendar push failed: code=${code} spaceId=${spaceId ?? 'none'}`);
       pushError = Object.freeze({ code });
     }
   } else if (!first.seriesKey && typeof context?.calendarSync?.readAppointmentDetail === 'function'
@@ -2378,6 +2414,7 @@ export async function cancelAppointment(context, request) {
       const code = typeof error?.code === 'string' && error.code !== ''
         ? error.code
         : 'APPOINTMENTS_CALENDAR_PUSH_FAILED';
+      console.error(`[accordo] appointments cancel calendar push failed: code=${code} spaceId=${spaceId ?? 'none'}`);
       pushError = Object.freeze({ code });
     }
   } else if (!first.seriesKey && typeof calendarSync?.readAppointmentDetail === 'function'

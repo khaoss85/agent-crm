@@ -1113,13 +1113,14 @@ const NOTE_TOO_LONG = `La nota è troppo lunga: al massimo ${NOTE_MAX} caratteri
 
 /**
  * Device dictation for the post-call voice note (voce 5036bc435465): the
- * browser's own speech recognition (voce 8f1dbd7a3c5e: the Web Speech API
- * sends the audio to the browser's recognition service for transcription,
- * so the panel privacy line says so). Answers null (like the probe) where
+ * browser's own speech recognition (voce 8f1dbd7a3c5e: the browser can
+ * transcribe locally or send audio to a remote recognition service).
+ * Answers null (like the probe) where
  * the browser has no recognition; otherwise a `{ stop }` handle delivering
  * said text to `hooks.onText`, recognition errors to `hooks.onError`
  * ('denied' for a refused microphone, 'unavailable' where no microphone
- * can be opened) and the end to `hooks.onEnd`.
+ * can be opened, 'service-blocked' for a refused recognition service)
+ * and the end to `hooks.onEnd`.
  * @param {any} docNode @param {{ onText?: (text: string) => void, onEnd?: () => void, onError?: (kind: string) => void, probe?: boolean }} [hooks]
  */
 export function defaultDeviceDictate(docNode, hooks = {}) {
@@ -1155,7 +1156,8 @@ export function defaultDeviceDictate(docNode, hooks = {}) {
     // Voce 8f1dbd7a3c5e: a refused microphone is not a silent stop — the
     // panel must say the microphone is blocked and how to go on.
     const code = typeof event?.error === 'string' ? event.error : '';
-    if (code === 'not-allowed' || code === 'service-not-allowed') hooks?.onError?.('denied');
+    if (code === 'not-allowed') hooks?.onError?.('denied');
+    else if (code === 'service-not-allowed') hooks?.onError?.('service-blocked');
     else if (code === 'audio-capture') hooks?.onError?.('unavailable');
     hooks?.onEnd?.();
   };
@@ -5431,11 +5433,10 @@ export function createCustomerCardView(deps) {
       const buildVoicePanel = () => {
         const voiceHead = el('div', 'bo-voice-head');
         voiceHead.appendChild(el('p', 'bo-voice-kicker', 'Nota della chiamata'));
-        // Voce 8f1dbd7a3c5e: the privacy line is true for the engine used —
-        // the Web Speech API sends the audio to the browser's recognition
-        // service, so the panel says so instead of promising on-device.
+        // Voce 8f1dbd7a3c5e: the Web Speech API lets the browser choose
+        // between local and remote recognition.
         voiceHead.appendChild(el('p', 'bo-muted bo-voice-privacy',
-          'Dopo la chiamata detta com’è andata: il browser manda l’audio al suo servizio di trascrizione e ti ridà il testo, che resta qui finché non lo salvi.'));
+          'Il browser trascrive l’audio sul dispositivo oppure può inviarlo a un servizio di trascrizione online.'));
         voicePanel.appendChild(voiceHead);
         const composer = el('div', 'bo-voice-composer');
         const voiceBar = el('div', 'bo-voice-bar');
@@ -5501,6 +5502,8 @@ export function createCustomerCardView(deps) {
                   dictateState.textContent = 'Il microfono è bloccato: abilitalo per questo sito nelle impostazioni del browser, oppure scrivi qui sotto.';
                 } else if (dictateError === 'unavailable') {
                   dictateState.textContent = 'Nessun microfono disponibile: scrivi qui sotto.';
+                } else if (dictateError === 'service-blocked') {
+                  dictateState.textContent = 'Il browser ha bloccato il servizio di dettatura: scrivi qui sotto.';
                 } else if (dictateState.textContent === 'Detto… premi Stop quando hai finito.') {
                   dictateState.textContent = 'Dettato fermo: controlla il testo qui sotto.';
                 }
@@ -5903,9 +5906,8 @@ export function createCustomerCardView(deps) {
     // backlog:96c7b56001ba: the offer page goes back to this scheda.
     const here = offerCtx && typeof offerCtx.resource === 'string' && typeof offerCtx.id === 'string'
       ? `/cliente/${encodeURIComponent(offerCtx.resource)}/${encodeURIComponent(offerCtx.id)}` : '';
-    const offerHref = offerId !== null
-      ? `#/offerte/${encodeURIComponent(offerId)}${here}`
-      : (quoteOnly !== null ? `#/quotes/${encodeURIComponent(quoteOnly)}` : null);
+    const offerPageHref = offerId !== null ? `#/offerte/${encodeURIComponent(offerId)}${here}` : null;
+    const offerHref = offerPageHref ?? (quoteOnly !== null ? `#/quotes/${encodeURIComponent(quoteOnly)}` : null);
     // Voce 59def6cb805d (C25): the prototype's big amount, read from the
     // server total the profile carries — never summed here. No figure (a
     // recurring quote, a record without a value, an empty draft) shows none.
@@ -6162,21 +6164,19 @@ export function createCustomerCardView(deps) {
       // offerta» linked to the offer page where «Crea un nuovo link» mints
       // a fresh one. Never a toast — the line is the one notice.
       const sayShareLiveLink = () => {
+        if (offerPageHref === null) {
+          sayShare('Il link esiste già ma non è visibile qui. Questo preventivo non è associato a un’offerta.', true);
+          return;
+        }
         shareLine.setAttribute('class', 'field-error offer-share-line');
-        // Reset through textContent (never child-by-child): the text set by
-        // the earlier «Creo il link…» must go too, in every DOM.
         shareLine.textContent = '';
         const [before, after] = OFFER_SHARE_LIVE_LINK_LOST.split('pagina offerta');
-        if (offerHref !== null && after !== undefined) {
-          const open = el('a', 'offer-share-link-open', 'pagina offerta');
-          open.setAttribute('href', offerHref);
-          open.setAttribute('title', 'Apri la pagina offerta');
-          shareLine.appendChild(el('span', undefined, before));
-          shareLine.appendChild(open);
-          shareLine.appendChild(el('span', undefined, after));
-        } else {
-          shareLine.textContent = OFFER_SHARE_LIVE_LINK_LOST;
-        }
+        const open = el('a', 'offer-share-link-open', 'pagina offerta');
+        open.setAttribute('href', offerPageHref);
+        open.setAttribute('title', 'Apri la pagina offerta');
+        shareLine.appendChild(el('span', undefined, before));
+        shareLine.appendChild(open);
+        shareLine.appendChild(el('span', undefined, after));
       };
       /** The pill of the ready link: short label, whole URL only in the href and on the clipboard. @param {string} url */
       const showPill = (url) => {
