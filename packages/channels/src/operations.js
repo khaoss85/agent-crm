@@ -1801,9 +1801,15 @@ export function createChannelOperations(deps) {
     let listed = null;
     try {
       listed = calendarReads?.({ spaceId }) ?? null;
-      if (listed !== null && !Array.isArray(listed) && typeof listed.then === 'function') {
-        return Promise.resolve(listed).catch(readFailed)
-          .then((rows) => buildSyncActivity(spaceId, feedLimit, pulledByConnection(rows)));
+      if (listed !== null && !Array.isArray(listed)) {
+        const then = listed.then;
+        if (typeof then === 'function') {
+          // Assimilate the captured method without reading the provider's getter again.
+          return Promise.resolve({
+            then(resolve, reject) { Reflect.apply(then, listed, [resolve, reject]); },
+          }).catch(readFailed)
+            .then((rows) => buildSyncActivity(spaceId, feedLimit, pulledByConnection(rows)));
+        }
       }
     } catch {
       listed = readFailed();

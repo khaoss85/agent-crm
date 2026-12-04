@@ -110,16 +110,28 @@ test('8d976add: un pull più recente dell’inbox aggiorna lastActivityAt', asyn
   assert.equal(activity.lastActivityAt, PULLED_AT);
 });
 
-test('8d976add: calendarReads risolve un thenable con il conteggio reale', async (t) => {
+test('8d976add: calendarReads accede una volta al getter then e mantiene il ricevitore', async (t) => {
   let key = null;
+  let accesses = 0;
+  let receiver;
+  const tally = {
+    get then() {
+      accesses += 1;
+      if (accesses > 1) return undefined;
+      return function (resolve) {
+        receiver = this;
+        resolve([{ connectionKey: key, received: 2, lastReceivedAt: PULLED_AT }]);
+      };
+    },
+  };
   const { harness } = setup({
-    calendarReads: () => ({
-      then(resolve) { resolve([{ connectionKey: key, received: 2, lastReceivedAt: PULLED_AT }]); },
-    }),
+    calendarReads: () => tally,
   });
   t.after(() => harness.close());
   key = await registeredCalendar(harness);
   const activity = await harness.ops.readSyncActivity({ spaceId: SPACE });
+  assert.equal(accesses, 1);
+  assert.equal(receiver, tally);
   assert.equal(activity.connections[0].inbox.pulled, 2);
 });
 
