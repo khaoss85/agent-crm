@@ -1541,6 +1541,17 @@ export function buildServerReplies(answer, now = new Date()) {
 }
 
 /**
+ * backlog:dbc80d21175d: the «Da rispondere» count without the server view
+ * comes from the latest messages only. A capped read (partial) is a floor:
+ * it says «almeno N», never a lower number given as exact.
+ * @param {any} local the buildInbox result with `available` and `partial`
+ */
+export function localInboxAsCount(local) {
+  if (local != null && local.available === true && local.partial === true) return { ...local, totalIsExact: false };
+  return local;
+}
+
+/**
  * The «da leggere» wait in words from the unread numbers
  * (backlog:a03226f6a8c3): the view pill counts customers, never messages,
  * so messages read apart — «5 messaggi nuovi da 2 clienti» when the row
@@ -3652,7 +3663,10 @@ export function createOggiView(deps) {
         ? { ...serverInbox, partial: serverInbox.partial === true || local?.partial === true, notifications, unreadSummary }
         : local == null
           ? null
-          : { ...local, unreadSummary };
+          // backlog:dbc80d21175d: without the server view the count comes
+          // from the latest messages only; a capped read is a floor
+          // («almeno N»), never a lower number given as exact.
+          : { ...localInboxAsCount(local), unreadSummary };
     renderOggi({
       doc,
       mount: target,
