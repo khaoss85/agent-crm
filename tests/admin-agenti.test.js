@@ -147,6 +147,8 @@ test('Team rows: nothing when there are no agents, an «Agente» badge beside ea
   assert.equal(members.length, 2);
   assert.ok(textOf(members[0]).includes('Riaggancio'));
   assert.ok(textOf(members[0]).includes('Agente'));
+  const statusLink = members[0].findAll('a')[0];
+  assert.equal(statusLink.getAttribute('aria-label'), 'Stato di Riaggancio: Attivo', 'the status link identifies its agent to assistive technology');
   assert.equal(rows.findAll('img').length, 0, 'a hostile name stays text');
   assert.equal(members.some((node) => node.classList.contains('bo-spazi-member')), false, 'agents never count as people');
 });
@@ -287,7 +289,7 @@ test('Aggiungi adds a catalogue agent through one keyed POST and the team shows 
   assert.equal(mount.querySelector('button[data-slug="pulizia-contatti"]'), null, 'the tile now says Nel tuo team');
 });
 
-test('talking to an agent: a phrase with no schedule runs once at once, with no extra press (restyle 19/11)', async () => {
+test('talking to an agent: 086c6656c5df: a phrase without a schedule waits for confirmation', async () => {
   const doc = createFakeDocument();
   const mount = createMount();
   const client = driveClient({ unclearFirst: true });
@@ -299,8 +301,13 @@ test('talking to an agent: a phrase with no schedule runs once at once, with no 
   input.dispatch('input', {});
   mount.querySelector('form').dispatch('submit', {});
   await flush();
+  assert.equal(client.calls.filter((call) => call.path === '/api/agents/assign').length, 1,
+    'no explicit schedule before confirmation');
+  assert.ok(textOf(mount).includes(PHRASE_UNCLEAR_NOTE));
+  findButton(mount, 'once').dispatch('click', {});
+  await flush();
   const posts = client.calls.filter((call) => call.path === '/api/agents/assign');
-  assert.equal(posts.length, 2, 'the unclear answer is followed by the «una volta» write, no press');
+  assert.equal(posts.length, 2, 'one click confirms the proposed schedule');
   assert.equal(posts[0].body.plan, undefined, 'the first write lets the server read the phrase');
   assert.deepEqual(posts[1].body.plan, { cadence: 'once', runAt: NOW });
   assert.equal(posts[1].body.phrase, 'occupati dei lead WhatsApp non contattati');
@@ -535,7 +542,10 @@ test('review #661 giro 2 P2: after a space switch the screen never writes to the
 test('review #661 giro 2 P2: switching space re-renders Agenti and Sequenze like the other space-scoped screens', () => {
   for (const view of ['agenti', 'sequenze', 'customer-card', 'sync']) assert.equal(rerendersOnSpaceSwitch(view), true, view);
   assert.equal(rerendersOnSpaceSwitch('dashboard', { mounted: true }), true);
-  assert.equal(rerendersOnSpaceSwitch('dashboard'), false);
+  // Voce 5fc6709109fa (contract change: the acceptance requires Oggi to
+  // show the new space without leaving the page): the dashboard re-renders
+  // on every shell — unmounted it is the framework demo, a no-op repaint.
+  assert.equal(rerendersOnSpaceSwitch('dashboard'), true);
   assert.equal(rerendersOnSpaceSwitch('reporting'), false);
 });
 
@@ -1024,7 +1034,10 @@ test('review #1072 P1: a failed «una volta» retry leaves no fallback note on t
   talk().dispatch('input', {});
   mount.querySelector('form').dispatch('submit', {});
   await flush();
-  assert.equal(assignCalls, 2, 'the unclear phrase was retried once and failed');
+  assert.equal(assignCalls, 1);
+  findButton(mount, 'once').dispatch('click', {});
+  await flush();
+  assert.equal(assignCalls, 2, 'the confirmed write failed');
   assert.ok(!textOf(mount).includes(PHRASE_ONCE_FALLBACK_NOTE));
   talk().value = 'ogni lunedì occupati dei lead';
   talk().dispatch('input', {});
@@ -1069,6 +1082,10 @@ test('review #1072 giro 2 P1: typing during «Invio…» never changes what the 
   talk().value = 'ogni lunedì manda il report';
   talk().dispatch('input', {});
   release();
+  await flush();
+  assert.equal(sent.length, 1);
+  assert.ok(textOf(mount).includes('«occupati dei lead»'), 'shows the words that the button confirms');
+  findButton(mount, 'once').dispatch('click', {});
   await flush();
   assert.equal(sent.length, 2);
   assert.equal(sent[1].phrase, 'occupati dei lead', 'the retry sends the words of the failed attempt');

@@ -5,6 +5,7 @@ import { sessionLostTarget } from './admin-session.js';
 import { startBundleWatch } from './admin-version.js';
 import { createShellSchemaClient, schemaStampOf } from './admin-schema-cache.js';
 import { createKnownNames } from './admin-known-names.js';
+import { createComposerHandoff } from './admin-composer-handoff.js';
 import { afterScreen, createMountGate, createOfferCrumbs, customerCrumbLabel, paintScreenFailure, paintScreenLoading, resetScreenScroll } from './admin-navigation.js';
 
 // The mount prefix the shell is served under: '' at the domain root, the
@@ -160,6 +161,18 @@ function leaveForSpaceLogin(target) {
   }
 }
 
+// backlog:e1b3d56730fa: one queue for every read of the app — the page's
+// waves and the shell counters share it, so the in-flight peak stays within
+// SHELL_MAX_IN_FLIGHT (the same pilot bound Oggi already keeps). Codex P2
+// on #1062: the gate sits beneath the schema cache — every network fetch
+// behind the cache (first read and background renewal) takes a queue slot,
+// so an expired copy never adds a fetch past the bound. Cache hits answer
+// without holding a slot. schemaCachedRequest is only called at request
+// time, once the module below is fully evaluated.
+const sharedReads = createReadGate({
+  request: (path, options) => moduleClient.rawRequest(path, options),
+});
+
 // Request client for generated-module views. A declared identity for audit —
 // NOT authentication; a local caller can set any actor. The Admin is
 // local-development-only until a deployment supplies an identity verifier.
@@ -251,7 +264,7 @@ const moduleClient = {
 // renews behind it. Review Muse #898: a renewed copy that differs refreshes
 // the navigation only — the screen in use reads it at its next navigation.
 const schemaCachedRequest = createShellSchemaClient({
-  request: (path, options) => moduleClient.rawRequest(path, options),
+  request: (path, options) => sharedReads.request(path, options),
   adminBase: ADMIN_BASE,
   activeSpace: () => shellActiveSpace,
   storage: tabSessionStorage(),
@@ -549,6 +562,7 @@ import {
   ACTIVE_SPACE_KEY,
   SPACES_KEY,
   buildShellNav,
+  createReadGate,
   createShellView,
   keepSettingsTabs,
   loadClientCount,
@@ -663,11 +677,15 @@ const offerCrumbs = createOfferCrumbs({ space: () => shellActiveSpace ?? null })
 /** The customer names the views already showed (backlog:a762c28a646c). */
 const knownNames = createKnownNames({ space: () => shellActiveSpace ?? null });
 
+/** backlog:ab7c38cbcca5: the offer message the offer page hands to the scheda composer. */
+const composerHandoff = createComposerHandoff({ space: () => shellActiveSpace ?? null });
+
 const offerDetail = createOfferDetail({
   doc: document,
   mount: mountGate.owned('offer-detail'),
   client: moduleClient,
   knownNames,
+  composerHandoff,
   submissions,
   toast,
   navigate: (hash) => { window.location.hash = hash; },
@@ -745,6 +763,7 @@ const customerCardView = createCustomerCardView({
   mount: mountGate.owned('customer-card'),
   client: moduleClient,
   knownNames,
+  composerHandoff,
   toast,
   // backlog:947260f9f036: a withdrawal sent early takes its «Annulla» away.
   hideToast: (scope) => { if (toaster !== null) toaster.hideScope(scope); },
@@ -950,6 +969,10 @@ const reportingView = createReportingView({
   mount: mountGate.owned(['reporting', 'nuovo-modulo']),
   client: moduleClient,
   navigate: (hash) => { window.location.hash = hash; },
+  // backlog:766e9cf9469e: the shell's active space, read late — the AI
+  // summary request carries the space the model spends on, like every other
+  // space-scoped view.
+  spaceId: () => shellActiveSpace ?? shellSpaces[0]?.id ?? null,
   onAskAi: (screenId, description) => {
     if (assistantPanel) void assistantPanel.open(screenId, description);
     else toast('Apri la barra AI (⌘K) e descrivi il modulo che vuoi creare.');
@@ -1107,6 +1130,11 @@ function pickSpace(id) {
     // The switch still applies to this tab.
   }
   if (shellView) shellView.setSpaces(shellSpaces, id);
+  // backlog:312dd81f83ba (ritorno 1): the new space has its own schema —
+  // the menu waits for it instead of keeping the space just left behind.
+  shellItems = buildShellNav({ schemaKnown: false });
+  syncShell(targetForHash(window.location.hash || '#/'));
+  void populateNav();
   // backlog 3136d15da7bd: the bar keeps the last words until the new
   // space's own master is read — no optimistic aiSpaceOff:false, which
   // would flash an inviting question for a space whose AI is off (or
@@ -1216,7 +1244,10 @@ if (boSidebar && boTopbar) {
   if (shellActiveSpace) shellView.setSpaces(shellSpaces, shellActiveSpace);
 }
 
-let shellItems = buildShellNav();
+// backlog:312dd81f83ba (ritorno 1): until the space's schema is read, the
+// menu waits («Spazio in caricamento…») instead of claiming packages the
+// space was never asked about are missing.
+let shellItems = buildShellNav({ schemaKnown: false });
 
 /** The Oggi home view, created once per session under a space mount. */
 let oggiView = null;
@@ -1255,7 +1286,7 @@ function syncShell(target) {
 }
 
 async function refreshShellCounts() {
-  if (!shellView || !shellCustomerData) return;
+  if (!shellView) return;
   // The Impostazioni badge counts what the Stato sync screen points at: the
   // data-quality rows plus the sync attention rows, both read live. Without
   // a selected space the sync half is unknown and the badge keeps the
@@ -1263,10 +1294,13 @@ async function refreshShellCounts() {
   // (BO-F6-03). The Clienti badge (BO-F6-01) is the live client count from
   // the same customer list the Clienti screen reads — unknown (never zero)
   // when the read fails, so the pill lights only from a real count.
+  // backlog:797922a0c15e: the fix half reads even when customer-data is not
+  // composed — a 404 there counts 0 (loadFixCount), never unknown — so the
+  // card can say «Niente da sistemare.» instead of the unreadable note.
   const spaceId = resolveBadgeSpaceId(shellActiveSpace, shellStorage);
   const [fixes, clients] = await Promise.all([
     loadFixCount(moduleClient, { spaceId }),
-    loadClientCount(moduleClient),
+    shellCustomerData ? loadClientCount(moduleClient) : null,
   ]);
   shellFixCount = fixes;
   shellView.update({
@@ -1274,6 +1308,11 @@ async function refreshShellCounts() {
     clientCount: clients == null ? null : clients.count,
     clientCountExact: clients == null ? true : clients.exact,
   });
+  // backlog:797922a0c15e: the Impostazioni index paints with the count known
+  // at paint time (null at cold load) and never re-reads: once the live
+  // count lands, repaint an open index, so the card never keeps the
+  // unreadable note for a count that has since arrived.
+  if (MOUNTED && targetForHash(window.location.hash || '#/').view === 'settings') route();
 }
 
 /**
@@ -1329,9 +1368,46 @@ function stampSchemaIdentity(schema) {
   }
 }
 
+/** A schema read that failed stays diagnosable (backlog:312dd81f83ba). @param {unknown} error */
+function warnSchemaRead(error) {
+  if (typeof console === 'undefined' || typeof console.warn !== 'function') return;
+  const cause = error instanceof Error ? error.name : (/** @type {any} */ (error)?.code ?? 'unknown');
+  console.warn('bo-nav schema unreadable:', cause, /** @type {any} */ (error)?.code ?? null);
+}
+
+/** @param {number} ms */
+const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** One delayed re-read after a refused schema wait (backlog:312dd81f83ba). */
+const SCHEMA_NAV_RETRY_MS = 3000;
+
+/**
+ * The space's schema for the navigation (backlog:312dd81f83ba, ritorno 1):
+ * one delayed re-read covers a transient refusal (release, wake-up). The
+ * menu keeps its loading state — never a false «non composto».
+ */
+async function readNavSchema() {
+  try {
+    return await moduleClient.request('/api/schema');
+  } catch (error) {
+    warnSchemaRead(error);
+  }
+  await waitMs(SCHEMA_NAV_RETRY_MS);
+  try {
+    return await moduleClient.request('/api/schema');
+  } catch (retryError) {
+    warnSchemaRead(retryError);
+    throw retryError;
+  }
+}
+
 async function populateNav({ repaintScreen = true } = {}) {
   try {
-    const schema = await moduleClient.request('/api/schema');
+    // The space the wait left for: a switch meanwhile owns the repaint, so
+    // a late answer for the space just left never paints over the new one.
+    const waitedSpace = shellActiveSpace;
+    const schema = await readNavSchema();
+    if (shellActiveSpace !== waitedSpace) return;
     stampSchemaIdentity(schema);
     // Backoffice shell (BO-F0-02): generated modules are the
     // "personalizzati" group; the first composed pipeline backs Pipeline.
@@ -1340,7 +1416,7 @@ async function populateNav({ repaintScreen = true } = {}) {
     const input = shellNavInput(schema);
     const { customModules: modules, modulesSupported: supported } = input;
     shellCustomerData = input.customerDataAvailable;
-    shellItems = buildShellNav(input);
+    shellItems = buildShellNav({ ...input, schemaKnown: true });
     // The route owns screen state: re-sync to the current hash after the
     // shell items update, so a cold deep link keeps its screen.
     syncShell(targetForHash(window.location.hash || '#/'));
@@ -1439,7 +1515,8 @@ async function populateNav({ repaintScreen = true } = {}) {
       }
     }
   } catch {
-    // A schema failure must not break the dashboard; leave nav empty silently.
+    // A refusal that stays leaves the loading menu and its warnings above;
+    // a failure can never break the dashboard.
   }
 }
 

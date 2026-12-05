@@ -28,9 +28,13 @@
 // - writes: POST /api/spine/memberships (grant) and
 //   POST /api/spine/memberships/:subject/suspend (removal), the same store
 //   the Identity screen uses — grant names a reason, removal is two-step;
+//   a 200 paints at once (backlog:71a6574a), the refresh after it reconciles;
 // - flips: POST /api/space-permissions/set-permission, the operation that
 //   runs the package's own `set-permission` action (human-only, same codes),
 //   never a direct row write — every override row field is managed;
+// - gate: GET /api/assistant/status, the same verdict the Assistente panel
+//   and the composer read (backlog:b139d83617f3) — the master switch and the
+//   status say the same thing, so a ceiling-kept space never reads flippable;
 // - the backoffice tokens and rows of styles.css (bo-*): team and AI panels
 //   in a two-column row like prototype screen 08, single column under 700px.
 //
@@ -41,12 +45,13 @@
 // inert text, never markup.
 
 import { channelConnectionCount, mergeProfileConnections } from './admin-channels-count.js';
-import { readProfile } from './admin-profilo.js';
+import { readCachedProfile } from './admin-profilo.js';
 import { humanReadError, humanWriteError } from './admin-core.js';
 import { bindAdminMutations } from './admin-submission.js';
 import { CONNECTOR_BADGES, CONNECTOR_CATALOG } from './admin-connectors.js';
-import { loadFixCount, settingsTabs, spaceMenuItems } from './admin-shell.js';
-import { loadSpaceAgents, renderTeamAgentRows } from './admin-agenti.js';
+import { ASSISTANT_STATUS_PATH, ASSISTANT_SPACE_DISABLED_NOTICE, ASSISTANT_SPACE_DISABLED_OWNER_NOTICE, assistantGateOf } from './admin-assistant-gate.js';
+import { countFixes, loadFixCount, settingsTabs, spaceMenuItems } from './admin-shell.js';
+import { AGENTI_READ_LIMIT, loadSpaceAgents, renderTeamAgentRows } from './admin-agenti.js';
 import {
   SPACE_ROLE_LABELS,
   accessLabel,
@@ -54,6 +59,7 @@ import {
   duplicateTeamHints,
   memberInitials,
   nameInitials,
+  profileMemberOf,
   spaceRoleLabel,
 } from './admin-labels.js';
 // backlog:6563edf41aab (punto (d)): the painted team rows and the duplicate
@@ -67,6 +73,7 @@ export {
   duplicateTeamHints,
   memberInitials,
   nameInitials,
+  profileMemberOf,
   spaceRoleLabel,
 };
 
@@ -285,6 +292,21 @@ export function buildSpaziCards({ spaces = [], activeSpaceId = null, role = null
 }
 
 /**
+ * The team builders live in admin-labels.js (see the import above): this
+ * module re-exports them, never a second definition. The invite in-flight
+ * marker stays here: only this view paints «invio in corso» while the grant
+ * 200 is out, and only this view reads it back.
+ */
+
+/**
+ * Client-only marker for a membership whose grant request is still out:
+ * the row paints «invio in corso», never a status the 200 has not
+ * confirmed. The re-read (or the confirmed 200 below) replaces it with the
+ * server truth. Never sent to the server, never read from it.
+ */
+const INVITE_SENDING_STATUS = 'sending';
+
+/**
  * The verified session subject from a settled `/api/spine/context` read
  * (`identity.subject`, else `membership.subject`), or null.
  * @param {{ok: boolean, value: any}} settled
@@ -339,6 +361,23 @@ export function masterEnabled(spaceId, overrideRows = []) {
     (row) => row && typeof row === 'object' && row.spaceId === spaceId && row.permission === SPAZI_AI_MASTER.key,
   );
   return flipped ? flipped.enabled === true : SPAZI_AI_MASTER_DEFAULT === true;
+}
+
+/**
+ * The master verdict: the stored switch corrected by the gate
+ * (backlog:b139d83617f3). The owner ceiling locks whatever the stored
+ * switch says — with the gate off and code `LLM_SPACE_DISABLED` the
+ * space reads off and unflippable, with who can enable it (a flip would
+ * be refused up there, so nothing promises «riaccendi»). Anything else
+ * follows the stored switch, and a missing, empty or unreadable gate
+ * (standalone framework, failed read) changes nothing — the stored
+ * permission is the authority there. The gate never turns a switch on.
+ * @param {{storedOn?: unknown, gate?: {enabled: boolean, code: string|null}|null}} [input]
+ * @returns {{on: boolean, locked: boolean}}
+ */
+export function aiMasterVerdict({ storedOn = true, gate = null } = {}) {
+  const locked = gate !== null && gate.enabled === false && gate.code === 'LLM_SPACE_DISABLED';
+  return { on: storedOn === true && !locked, locked };
 }
 
 /**
@@ -417,6 +456,10 @@ export function createSpaziAccessiView(deps) {
     // whether the context read that names the role is still out.
     selfSubject: null,
     contextPending: false,
+    // backlog:71a6574a: the session profile's own member (name, mailbox),
+    // read with the stats — the self row's fallback when the roster is bare.
+    /** @type {{name: string|null, email: string|null}|null} */
+    profileMember: null,
     // backlog:2de01913d276: why the role is not shown after the context read
     // failed (a 429, a refused connection, a 5xx). A failed read is never an
     // unknown role: the cards say the read failed and offer «Riprova».
@@ -434,6 +477,11 @@ export function createSpaziAccessiView(deps) {
     overrides: null,
     /** @type {string|null} why the switches are not shown */
     switchesUnavailable: null,
+    // backlog:b139d83617f3: the gate verdict behind the master switch
+    // ({enabled, code} or null when unread, failed or unshaped — the
+    // stored permission stays the authority then).
+    /** @type {{enabled: boolean, code: string|null}|null} */
+    gate: null,
     /** @type {Map<string, string>} card statistic by space id; a space with
      * an unknown count simply has no entry, never an invented row */
     stats: new Map(),
@@ -613,17 +661,32 @@ export function createSpaziAccessiView(deps) {
    * @param {Promise<unknown>} [profileRead] the /api/profile answer for this space, null otherwise
    */
   async function loadSpaceStat(spaceId, memberCountRead, profileRead = Promise.resolve(null), readsClient = client) {
-    // backlog:1a96094db71d: the two reads start at once, beside the team
-    // and permission reads; only the statistic waits for the member count
-    // and the profile it formats with.
+    // Voce 785aeb28bd18: this runs in the second wave only (beginStatReads
+    // starts it after the team data lands), so the two reads below never
+    // start beside the roster. Only the statistic waits for the member
+    // count and the profile it formats with.
     const reads = Promise.allSettled([
       readsClient.request(`/api/connectors?spaceId=${encodeURIComponent(spaceId)}`),
       readsClient.request(`/api/customer-data/customers?spaceId=${encodeURIComponent(spaceId)}`),
     ]);
     const [memberCount, profile] = await Promise.all([memberCountRead, profileRead]);
     if (memberCount === null) return null;
+    return finishSpaceStat(spaceId, memberCount, profile, await reads);
+  }
+
+  /**
+   * Paint the space statistic from two settled reads — the connectors and
+   * the customers answers — whether they flew as single requests or arrived
+   * inside the summary. Same honest states both ways: an unreadable count
+   * is a missing enhancement, never a page error.
+   * @param {string} spaceId
+   * @param {number} memberCount the rendered team size
+   * @param {unknown} profile the /api/profile answer, null when unread
+   * @param {[PromiseSettledResult<any>, PromiseSettledResult<any>]} settled
+   */
+  async function finishSpaceStat(spaceId, memberCount, profile, settled) {
     try {
-      const [channelsSettled, customersSettled] = await reads;
+      const [channelsSettled, customersSettled] = settled;
       // backlog:67e14a50efb6: keep the raw entries beside the statistic, so
       // the team rows tile this space's calendar and channels from the same
       // answer — no second request. A failed customer count never hides the
@@ -685,12 +748,14 @@ export function createSpaziAccessiView(deps) {
   function resetLoadState(space) {
     state.myRole = null;
     state.contextPending = true;
+    state.profileMember = null;
     state.contextUnavailable = null;
     state.roles = null;
     state.members = null;
     state.membersUnavailable = null;
     state.overrides = null;
     state.switchesUnavailable = null;
+    state.gate = null;
     state.stats = new Map();
     state.spaceConns = new Map();
     // backlog:2de01913d276: the statistic follows the data, never the other
@@ -714,16 +779,21 @@ export function createSpaziAccessiView(deps) {
   }
 
   /**
-   * Every read the page needs, started at once (backlog:1a96094db71d: they
-   * used to run one after the other — context, team, agents, permissions,
-   * profile, then the space cards — eight round trips of 2,5–4 s each in
-   * production). The data reads paint first; the statistic reads resolve in
-   * the second phase.
+   * The data the page paints — role, team, agents and permissions — started
+   * at once (backlog:1a96094db71d: they used to run one after the other —
+   * context, team, agents, permissions, profile, then the space cards —
+   * eight round trips of 2,5–4 s each in production). Voce 785aeb28bd18:
+   * the card statistic (profile, connectors, customers) no longer starts
+   * here — {@link beginStatReads} starts it only after this data lands, so
+   * the member step never queues behind the slow card reads (verifica Mac
+   * 19/11: 1,1–2,8 s su questa schermata, sotto 1 s sulle altre). Only the
+   * no-summary fallback uses these single reads: the summary-first
+   * {@link beginReads} tries one aggregate first.
    * @param {string} space
    * @param {{ request: (path: string, options?: any) => Promise<any> }} [readsClient] one load reads once
    * (backlog:2de01913d276): concurrent identical GETs share one request.
    */
-  function beginReads(space, readsClient = client) {
+  function beginLegacyReads(space, readsClient = client) {
     const settle = (promise) => promise.then(
       (value) => ({ ok: true, value, error: null }),
       (error) => ({ ok: false, value: null, error }),
@@ -734,35 +804,246 @@ export function createSpaziAccessiView(deps) {
     const switchesRead = settle(Promise.resolve().then(() => readsClient.request(
       `/api/space-permissions/effective?spaceId=${encodeURIComponent(space)}`,
     )));
+    // backlog:b139d83617f3: the gate verdict behind the master switch — one
+    // read per load, beside the data (the skeleton covers it: no switch
+    // flips before its value is known).
+    const gateRead = settle(Promise.resolve().then(() => readsClient.request(ASSISTANT_STATUS_PATH)));
+    return { contextRead, membersRead, agentsRead, switchesRead, gateRead };
+  }
+
+  /**
+   * Voce 785aeb28bd18: the card statistic starts only after the data above
+   * landed and painted — profile, connectors and customers of the open
+   * space, never beside the roster. The statistic counts what the team list
+   * shows: rendered rows only, so a malformed membership never leaks into
+   * the card number.
+   * @param {string} space
+   * @param {{ contextRead: Promise<any>, membersRead: Promise<any> }} data the landed team reads
+   * @param {{ request: (path: string, options?: any) => Promise<any> }} [readsClient] one load reads once
+   * (backlog:2de01913d276): concurrent identical GETs share one request.
+   */
+  function beginStatReads(space, { membersRead, contextRead }, readsClient = client, shared = null) {
     const ids = readSpaces()
       .filter((entry) => entry !== null && typeof entry === 'object'
         && typeof /** @type {{id?: unknown}} */ (entry).id === 'string'
         && /** @type {{id?: unknown}} */ (entry).id !== '')
       .map((entry) => /** @type {string} */ (/** @type {{id?: unknown}} */ (entry).id));
     // The profile describes the session's own space: its links count on
-    // that card only, never on another space's (review #782 P1).
-    const profileRead = ids.length > 0 ? readProfile(readsClient) : Promise.resolve(null);
-    // The statistic counts what the team list shows: rendered rows only, so a
-    // malformed membership never leaks into the card number.
+    // that card only, never on another space's (review #782 P1). One read
+    // per app start (backlog:30f7ce51c87a): the shell keeps the /api/profile
+    // answer, so the second wave of every screen reuses it. A failed read
+    // is never kept — the next screen asks again.
+    const profileRead = ids.length > 0
+      ? (shared !== null ? shared.profileRead() : readCachedProfile(readsClient))
+      : Promise.resolve(null);
     const memberCountRead = Promise.all([membersRead, contextRead]).then(([answer, context]) => (answer.ok
       ? buildTeamRows(Array.isArray(answer.value?.items) ? answer.value.items : [], { selfSubject: selfSubjectOf(context) }).length
       : null));
     const current = space;
-    // backlog:9d06eb1e174b: only the open space's connectors and customers
-    // are read. Another space's GET /api/connectors?spaceId=… answers 403
-    // to this session (verifica 13-14/11): its card shows no statistic
-    // instead of a refused read.
-    const statsRead = Promise.all(ids.filter((id) => id === current).map(async (id) => {
-      const stat = await loadSpaceStat(id, memberCountRead, id === current ? profileRead : Promise.resolve(null), readsClient);
-      if (stat !== null) state.stats.set(id, stat);
-    }));
-    return { contextRead, membersRead, agentsRead, switchesRead, statsRead };
+    // backlog:30f7ce51c87a: the summary that carried the data already holds
+    // the statistic sections — no second wave of single reads. Without them
+    // the statistic reads its three singles, behind the painted roster.
+    const statsRead = (async () => {
+      const summary = shared !== null ? await shared.summarySettled : null;
+      if (summary !== null && summary.ok) {
+        const connectors = fullSection(summary.value, 'connectors');
+        const customers = fullSection(summary.value, 'customers');
+        const memberCount = await memberCountRead;
+        if (memberCount !== null) {
+          if (connectors !== null && customers !== null) {
+            const profile = await profileRead;
+            const stat = await finishSpaceStat(space, memberCount, profile, [
+              { status: 'fulfilled', value: connectors },
+              { status: 'fulfilled', value: customers },
+            ]);
+            if (stat !== null) state.stats.set(space, stat);
+            return;
+          }
+          if (summary.value !== null && typeof summary.value === 'object'
+            && (summary.value.connectors !== undefined || summary.value.customers !== undefined)) {
+            // A refused half is the same missing enhancement the single
+            // reads would paint: run the same finish with the refusal.
+            const toSettled = (name, section) => (section === null
+              ? { status: 'rejected', reason: sectionError(summary.value, name) }
+              : { status: 'fulfilled', value: section });
+            const profile = await profileRead;
+            const stat = await finishSpaceStat(space, memberCount, profile, [
+              toSettled('connectors', connectors),
+              toSettled('customers', customers),
+            ]);
+            if (stat !== null) state.stats.set(space, stat);
+            return;
+          }
+        }
+      }
+      // backlog:9d06eb1e174b: only the open space's connectors and customers
+      // are read. Another space's GET /api/connectors?spaceId=… answers 403
+      // to this session (verifica 13-14/11): its card shows no statistic
+      // instead of a refused read.
+      await Promise.all(ids.filter((id) => id === current).map(async (id) => {
+        const stat = await loadSpaceStat(id, memberCountRead, id === current ? profileRead : Promise.resolve(null), readsClient);
+        if (stat !== null) state.stats.set(id, stat);
+      }));
+    })();
+    // backlog:71a6574a (punto 5): the profile read resolves with the stats —
+    // refresh() and reload() enrich the self row from it when the roster
+    // leaves a bare handle. The card statistic keeps reading it too.
+    return { statsRead, profileRead };
+  }
+
+  /**
+   * A usable summary section: present and not refused. A refused section
+   * carries `{ unavailable: { code, status } }` and maps to the same refusal
+   * the single route would answer, so the honest notes never change.
+   */
+  const fullSection = (summary, name) => {
+    if (summary === null || typeof summary !== 'object') return null;
+    const section = summary[name];
+    if (section === undefined) return null;
+    if (section !== null && typeof section === 'object' && 'unavailable' in section) return null;
+    return section;
+  };
+  const sectionError = (summary, name) => {
+    const section = summary !== null && typeof summary === 'object' ? summary[name] : null;
+    const reason = section !== null && typeof section === 'object' ? section.unavailable : null;
+    return {
+      code: reason !== null && typeof reason === 'object' && typeof reason.code === 'string' && reason.code !== ''
+        ? reason.code
+        : 'UNKNOWN',
+      status: reason !== null && typeof reason === 'object' && typeof reason.status === 'number'
+        ? reason.status
+        : null,
+    };
+  };
+
+  /**
+   * What the waves of one load share (backlog:30f7ce51c87a): the one
+   * aggregate read and the kept profile. The profile starts lazily — only
+   * the second wave asks for it — so a load without a summary still reads
+   * its data first and its statistic after, as voce 785aeb28bd18 requires.
+   * @param {string} space
+   * @param {{ request: (path: string, options?: any) => Promise<any> }} [readsClient] one load reads once
+   */
+  function beginShared(space, readsClient = client) {
+    const summarySettled = Promise.resolve().then(() => readsClient.request(
+      `/api/spazi-accessi/summary?spaceId=${encodeURIComponent(space)}`,
+    )).then(
+      (value) => ({ ok: true, value, error: null }),
+      (error) => ({ ok: false, value: null, error }),
+    );
+    // The profile is the pilot's answer and the summary cannot carry it:
+    // the shell keeps it once per app start (readCachedProfile), so the
+    // second open of any screen reads nothing new.
+    let keptProfileRead = null;
+    const profileRead = () => (keptProfileRead ??= readCachedProfile(client));
+    return { summarySettled, profileRead };
+  }
+
+  /**
+   * The data of one load through the summary (backlog:30f7ce51c87a): a single
+   * GET /api/spazi-accessi/summary carries context, team, agents and switches
+   * instead of four single reads. Each section maps to the exact state the
+   * single reads would set — an unavailable section becomes the same
+   * {code, status} refusal the single route would answer. When the summary
+   * itself is missing or fails as a whole, the load falls back to the
+   * single reads above: same page, same notes, more round trips.
+   * @param {string} space
+   * @param {{ request: (path: string, options?: any) => Promise<any> }} [readsClient] one load reads once
+   * @param {{ summarySettled: Promise<any> }} [shared] the load's summary
+   */
+  function beginReads(space, readsClient = client, shared = null) {
+    const summarySettled = shared !== null
+      ? shared.summarySettled
+      : Promise.resolve().then(() => readsClient.request(
+        `/api/spazi-accessi/summary?spaceId=${encodeURIComponent(space)}`,
+      )).then(
+        (value) => ({ ok: true, value, error: null }),
+        (error) => ({ ok: false, value: null, error }),
+      );
+    let legacyReads = null;
+    const legacy = () => (legacyReads ??= beginLegacyReads(space, readsClient));
+    // The summary sections are named after their payload; the single-read
+    // fallbacks are named after their promise (`contextRead`, `membersRead`,
+    // `switchesRead`). A missing entry here reads `undefined` and crashes
+    // the paint with «cannot read ok of undefined» instead of falling back.
+    const LEGACY_KEYS = { context: 'contextRead', memberships: 'membersRead', switches: 'switchesRead' };
+    const settledFromSummary = async (name) => {
+      const summary = await summarySettled;
+      if (summary.ok) {
+        const section = fullSection(summary.value, name);
+        if (section !== null) return { ok: true, value: section, error: null };
+        if (summary.value !== null && typeof summary.value === 'object' && summary.value[name] !== undefined) {
+          return { ok: false, value: null, error: sectionError(summary.value, name) };
+        }
+      }
+      return legacy()[LEGACY_KEYS[name] ?? name];
+    };
+    const contextRead = settledFromSummary('context');
+    const membersRead = settledFromSummary('memberships');
+    const agentsRead = summarySettled.then((summary) => {
+      if (summary.ok) {
+        const section = fullSection(summary.value, 'agents');
+        if (section !== null) {
+          // Same shape as loadSpaceAgents (rows array, null when the read
+          // failed): renderTeamAgentRows takes an array, never {rows, capped}.
+          const items = Array.isArray(section.items) ? section.items : [];
+          return items.slice(0, AGENTI_READ_LIMIT);
+        }
+        if (summary.value !== null && typeof summary.value === 'object' && summary.value.agents !== undefined) {
+          return null;
+        }
+      }
+      return legacy().agentsRead;
+    });
+    const switchesRead = settledFromSummary('switches');
+    // The statistic is not started here: voce 785aeb28bd18 starts it only
+    // after this data lands and paints, through beginStatReads, which reuses
+    // the same summary sections below — no second wave of single reads.
+    // The tab badge from the same summary: open issues plus unresolved
+    // duplicate candidates plus the team duplicates the screen paints,
+    // plus the sync extra — the same addends loadFixCount reads singly.
+    // A summary without the fix section (or a failed one) keeps the
+    // single-read badge: degraded, never silent.
+    const fixRead = summarySettled.then(async (summary) => {
+      if (summary.ok) {
+        const fix = fullSection(summary.value, 'fix');
+        const members = fullSection(summary.value, 'memberships');
+        if (fix !== null && members !== null && Array.isArray(fix.issues) && Array.isArray(fix.candidates)
+          && Array.isArray(members.items)) {
+          const extra = typeof fix.needsFix === 'number' && Number.isInteger(fix.needsFix) && fix.needsFix > 0
+            ? fix.needsFix
+            : 0;
+          try {
+            return countFixes({ issues: fix.issues, candidates: fix.candidates })
+              + duplicateTeamHints(buildTeamRows(members.items)).length + extra;
+          } catch {
+            return null;
+          }
+        }
+      }
+      return loadFixCount(readsClient, { spaceId: space });
+    });
+    // backlog:b139d83617f3 + backlog:30f7ce51c87a: the gate verdict stays a
+    // single read beside the summary — the summary carries no gate section
+    // (the framework serves no assistant status to aggregate), and the
+    // skeleton covers it until it lands. It flies alone on purpose: routing
+    // it through legacy() fires the other four singles beside it, and one
+    // open costs seven reads instead of three (CI fast red on c78ef1e0).
+    // When the whole summary fails the legacy bundle below still fires its
+    // own gate read, but the per-load coalescing wrapper shares the one
+    // in-flight request instead of flying it twice.
+    const gateRead = Promise.resolve().then(() => readsClient.request(ASSISTANT_STATUS_PATH)).then(
+      (value) => ({ ok: true, value, error: null }),
+      (error) => ({ ok: false, value: null, error }),
+    );
+    const reads = { contextRead, membersRead, agentsRead, switchesRead, gateRead };
+    return { ...reads, fixRead };
   }
 
   /**
    * The data the page paints: role, team, agents and switches. The statistic
    * is not awaited here — it fills in with {@link loadStats}.
-   * @param {{ contextRead: Promise<any>, membersRead: Promise<any>, agentsRead: Promise<any>, switchesRead: Promise<any> }} reads
+   * @param {{ contextRead: Promise<any>, membersRead: Promise<any>, agentsRead: Promise<any>, switchesRead: Promise<any>, gateRead: Promise<any> }} reads
    */
   async function loadCore(reads) {
     const context = await reads.contextRead;
@@ -811,6 +1092,12 @@ export function createSpaziAccessiView(deps) {
         notComposed: 'I permessi AI non sono attivi in questo spazio: la schermata li mostra quando saranno attivi.',
       });
     }
+    // backlog:b139d83617f3: the verdict the master switch obeys. A refused
+    // read still carries the server's truth (a refusal with the ceiling
+    // code locks like a 200 with it); anything unreadable or unshaped is
+    // null and the stored permission stays the authority.
+    const gate = await reads.gateRead;
+    state.gate = gate.ok ? assistantGateOf(gate.value) : assistantGateOf(gate.error);
   }
 
   /**
@@ -829,15 +1116,35 @@ export function createSpaziAccessiView(deps) {
    * the pre-two-phase `load()` the refusal paths called: same reset, same
    * reads, no render.
    */
-  async function reload() {
+  async function reload({ keepOverrides = null, keepMembers = null } = {}) {
     const space = readActiveSpace().trim();
     if (!resetLoadState(space)) return;
+    if (Array.isArray(keepOverrides)) {
+      // Same confirmed snapshot as refresh(): a write the 200 just
+      // confirmed keeps its values while the re-read is out. The GET in
+      // loadCore still replaces this with the server truth (or its error).
+      state.overrides = keepOverrides.map((row) => ({ ...row }));
+    }
+    if (Array.isArray(keepMembers)) {
+      // backlog:71a6574a review giro 3 (P1): the just-painted team stays in
+      // state while the re-read is out — any render then paints the chosen
+      // team, never «Team non disponibile.». The membership GET in loadCore
+      // still replaces this with the server truth (or its error).
+      state.members = keepMembers.map((row) => ({ ...row }));
+    }
     // backlog:2de01913d276: one load reads once — the post-write reread
     // shares one coalescing wrapper like the entry load above.
-    const reads = beginReads(space, coalesceSpaceReads(client));
+    const readsClient = coalesceSpaceReads(client);
+    const reads = beginReads(space, readsClient);
     await loadCore(reads);
-    await loadStats(reads);
+    // Voce 785aeb28bd18: the card statistic follows the data here too —
+    // never beside the roster.
+    const stats = beginStatReads(space, reads, readsClient);
+    await loadStats(stats);
     state.statsPending = false;
+    // backlog:71a6574a: the profile resolved with the stats above — the
+    // self row reads it when the roster leaves it bare. The caller paints.
+    state.profileMember = profileMemberOf(await stats.profileRead);
   }
 
   async function mutate(path, body) {
@@ -852,6 +1159,98 @@ export function createSpaziAccessiView(deps) {
   }
   let busyPath = '';
   const busyOn = (test) => state.busy && test(busyPath);
+
+  /**
+   * backlog:71a6574a (verifica Mac 11/11, punto 2): after a 200 the screen
+   * paints the write at once — state and buttons come back with the new
+   * values instead of staying grey through the re-read. Each helper applies
+   * only what the 200 just confirmed; the refresh after it reconciles with
+   * the server truth, so a wrong guess never sticks.
+   */
+  function applySwitchFlip(spaceId, key, to) {
+    if (!Array.isArray(state.overrides)) return;
+    const found = state.overrides.find(
+      (row) => row !== null && typeof row === 'object' && row.spaceId === spaceId && row.permission === key,
+    );
+    if (found !== undefined) found.enabled = to === true;
+    else state.overrides.push({ spaceId, permission: key, enabled: to === true });
+  }
+  /**
+   * The team rows a 200 just confirmed, copied for the re-read: refresh()
+   * and reload() reset the state first, and the copy paints until the
+   * membership GET replaces it (backlog:71a6574a review giro 3, P1).
+   * @returns {Array<any>|null}
+   */
+  function snapshotMembers() {
+    return Array.isArray(state.members) ? state.members.map((row) => ({ ...row })) : null;
+  }
+  /**
+   * The grant request is out but the 200 has not answered yet: the person
+   * paints at once as «invio in corso», never as «invitato». A subject the
+   * store already lists is left alone — a second row would be the invented
+   * one, not this paint.
+   */
+  function markInviteSending(subject, role) {
+    if (!Array.isArray(state.members)) return;
+    const found = state.members.find((row) => row !== null && typeof row === 'object' && row.subject === subject);
+    if (found !== undefined) return;
+    state.members.push({ subject, role, status: INVITE_SENDING_STATUS });
+  }
+  /**
+   * The 200 refused the grant (or never confirmed a status): drop the
+   * «invio in corso» row so the re-read paints only the server truth.
+   */
+  function removeInviteSending(subject) {
+    if (!Array.isArray(state.members)) return;
+    const at = state.members.findIndex(
+      (row) => row !== null && typeof row === 'object' && row.subject === subject && row.status === INVITE_SENDING_STATUS,
+    );
+    if (at >= 0) state.members.splice(at, 1);
+  }
+  function applyInvite(subject, role, status) {
+    if (!Array.isArray(state.members)) return;
+    const found = state.members.find((row) => row !== null && typeof row === 'object' && row.subject === subject);
+    if (found !== undefined) {
+      // The store already lists the subject (a re-read landed between the
+      // 200 and this paint): the confirmed role and status still apply at
+      // once.
+      found.role = role;
+      found.status = status;
+      return;
+    }
+    state.members.push({ subject, role, status });
+  }
+  function applySuspensions(subjects) {
+    if (!Array.isArray(state.members)) return;
+    const wanted = new Set(subjects);
+    for (const member of state.members) {
+      if (member !== null && typeof member === 'object' && wanted.has(member.subject)) member.status = 'suspended';
+    }
+  }
+  /**
+   * The status the 200 just confirmed for an invited person: its own
+   * status, or the nested membership's (the grant route answers
+   * `{entity, binding, event}`, the status living on the entity). Null
+   * when the answer confirms nothing — the caller then keeps the
+   * «invio in corso» row until the re-read paints the server truth, and
+   * never invents an «invited» the 200 did not confirm.
+   * @param {unknown} answer
+   * @returns {string|null}
+   */
+  function inviteStatusOf(answer) {
+    const pick = (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null);
+    if (answer === null || typeof answer !== 'object') return null;
+    const direct = pick(/** @type {{status?: unknown}} */ (answer).status);
+    if (direct !== null) return direct;
+    for (const key of ['entity', 'membership']) {
+      const nested = /** @type {Record<string, unknown>} */ (answer)[key];
+      if (nested !== null && typeof nested === 'object') {
+        const confirmed = pick(/** @type {{status?: unknown}} */ (nested).status);
+        if (confirmed !== null) return confirmed;
+      }
+    }
+    return null;
+  }
 
   function activeSpace() {
     const spaces = readSpaces();
@@ -1138,7 +1537,13 @@ export function createSpaziAccessiView(deps) {
       box.appendChild(section);
       return;
     }
-    const rows = buildTeamRows(state.members, { selfSubject: state.selfSubject });
+    // backlog:71a6574a: the self row borrows the session profile's name or
+    // mailbox when the roster leaves it with a bare handle («khaoss85»).
+    const rows = buildTeamRows(state.members, {
+      selfSubject: state.selfSubject,
+      selfName: state.profileMember !== null ? state.profileMember.name : null,
+      selfEmail: state.profileMember !== null ? state.profileMember.email : null,
+    });
     // backlog:67e14a50efb6 (specs/account.md C13/C14): every team row paints
     // this space's shared calendar state and channel tiles from the same
     // connectors answer the cards counted — the team is one per organization
@@ -1167,22 +1572,22 @@ export function createSpaziAccessiView(deps) {
       const identity = el(doc, 'div', { cls: 'bo-spazi-identity' });
       identity.appendChild(el(doc, 'span', { text: row.initials, cls: 'bo-spazi-avatar', attrs: { 'aria-hidden': 'true' } }));
       const names = el(doc, 'div', { cls: 'bo-spazi-names' });
-      // Prototype 08: name over email. The email line carries the
-      // ellipsis (C13) with the full address in its title; a non-active
-      // status joins it. A roster without email keeps the status line.
+      // backlog:71a6574a (verifica Mac 11/11): name over email, always —
+      // «Daniele Pelleri · attivo» never stands where the email belongs —
+      // and the status lives in its own column beside the role. The email
+      // line keeps the ellipsis (C13) with the full address in its title.
       names.appendChild(el(doc, 'div', { text: row.name, cls: 'bo-spazi-subject' }));
       if (row.email !== null) {
-        const line = row.status === 'attivo' ? row.email : `${row.email} \u00b7 ${row.status}`;
-        names.appendChild(el(doc, 'div', { text: line, cls: 'bo-spazi-status bo-spazi-email', attrs: { title: row.email } }));
-      } else {
-        // backlog:9d06eb1e174b: no real mailbox — the access kind tells
-        // same-named rows apart, beside the status.
-        const line = row.access !== null ? `${row.access} \u00b7 ${row.status}` : row.status;
-        names.appendChild(el(doc, 'div', { text: line, cls: 'bo-spazi-status' }));
+        names.appendChild(el(doc, 'div', { text: row.email, cls: 'bo-spazi-email', attrs: { title: row.email } }));
+      } else if (row.access !== null) {
+        // backlog:9d06eb1e174b: no real mailbox — the access kind still
+        // tells same-named rows apart under the name.
+        names.appendChild(el(doc, 'div', { text: row.access, cls: 'bo-spazi-access' }));
       }
       names.appendChild(renderTeamConns(conns, connsOut));
       identity.appendChild(names);
       item.appendChild(identity);
+      item.appendChild(el(doc, 'span', { text: row.status, cls: 'bo-spazi-status' }));
       item.appendChild(el(doc, 'span', { text: row.role, cls: 'bo-spazi-role' }));
       if (state.confirmRemove !== null && row.subjects.includes(state.confirmRemove)) {
         const retry = state.removeRetry !== null && row.subjects.includes(state.removeRetry.subject)
@@ -1234,7 +1639,20 @@ export function createSpaziAccessiView(deps) {
             say(`${row.name} rimosso dal team.`);
             state.confirmRemove = null;
             state.removeRetry = null;
-            await refresh();
+            // backlog:71a6574a: the 200s suspended every subject — the row
+            // reads sospeso now with live buttons; the refresh reconciles.
+            applySuspensions(row.removable);
+            // Review giro 2 (P2): the confirmed overrides snapshot survives
+            // the refresh like on the flip path — a click while the re-read
+            // is out never paints «Permessi non disponibili.».
+            const confirmedRemoval = Array.isArray(state.overrides)
+              ? state.overrides.map((row) => ({ ...row }))
+              : null;
+            // backlog:71a6574a review giro 3 (P1): the suspended team paints
+            // on while the re-read is out.
+            const keptRemovalMembers = snapshotMembers();
+            render();
+            await refresh({ keepOverrides: confirmedRemoval, keepMembers: keptRemovalMembers });
             return;
           }
           const total = row.removable.length;
@@ -1250,7 +1668,21 @@ export function createSpaziAccessiView(deps) {
               ? `Nessuno dei ${total} account di ${row.name} \u00E8 stato sospeso. ${why}`
               : `${row.name}: account sospesi ${done} su ${total}, rifiutati ${refused.length}. ${why} Riprova sospende solo quelli rifiutati.`;
           // One message, inside the row that failed; a toast only if it cannot show.
-          await reload();
+          // backlog:71a6574a: the subjects the server took read sospeso now;
+          // the reload after it reconciles every row with the server truth.
+          const refusedSubjects = new Set(refused.map((entry) => entry.subject));
+          applySuspensions(row.removable.filter((subject) => !refusedSubjects.has(subject)));
+          // Review giro 2 (P2): the confirmed overrides snapshot survives the
+          // reload like on the flip path — a click while the re-read is out
+          // never paints «Permessi non disponibili.».
+          const confirmedPartial = Array.isArray(state.overrides)
+            ? state.overrides.map((row) => ({ ...row }))
+            : null;
+          // backlog:71a6574a review giro 3 (P1): the partly suspended team
+          // paints on while the re-read is out.
+          const keptPartialMembers = snapshotMembers();
+          render();
+          await reload({ keepOverrides: confirmedPartial, keepMembers: keptPartialMembers });
           // reload() closes every confirmation: reopen this one on a subject
           // that is still there, with the refusal and the motive kept.
           state.confirmRemove = refused[0].subject;
@@ -1312,20 +1744,56 @@ export function createSpaziAccessiView(deps) {
         say('Servono la persona e il motivo: senza motivo, il server rifiuta l\u2019invito.', true);
         return;
       }
+      // backlog:71a6574a review giro 4 (P1): the row paints now, before
+      // the 200, as «invio in corso» — never as «invitato», which only a
+      // 200 may confirm. The pending row rides the same keepMembers
+      // snapshot as the giro 3 cure, so one source of truth covers it.
+      markInviteSending(who, picked);
+      render();
       try {
-        await mutate('/api/spine/memberships', { subject: who, role: picked, reason: motive });
+        const answer = await mutate('/api/spine/memberships', { subject: who, role: picked, reason: motive });
         say(`${who} invitato come ${spaceRoleLabel(picked)}.`);
+        // backlog:71a6574a: the 200 created the membership — the row paints
+        // now with live buttons; the refresh after it reconciles. Only a
+        // status the 200 confirmed replaces the pending row, otherwise the
+        // pending row stays until the re-read paints the server truth.
+        const confirmed = inviteStatusOf(answer);
+        if (confirmed !== null) {
+          removeInviteSending(who);
+          applyInvite(who, picked, confirmed);
+        }
+        // Review giro 2 (P2): the confirmed overrides snapshot survives the
+        // refresh like on the flip path — a click while the re-read is out
+        // never paints «Permessi non disponibili.».
+        const confirmedInvite = Array.isArray(state.overrides)
+          ? state.overrides.map((row) => ({ ...row }))
+          : null;
+        // backlog:71a6574a review giro 3 (P1): the invited team paints on
+        // while the re-read is out.
+        const keptInviteMembers = snapshotMembers();
+        render();
+        await refresh({ keepOverrides: confirmedInvite, keepMembers: keptInviteMembers });
+        return;
       } catch (error) {
         const failure = errorOf(error);
         const message = humanWriteError(failure, { failed: writeFailedText(failure, 'L’invito non è riuscito. Riprova più tardi.') });
         // One message, inside the form that failed; a toast only if it cannot show.
-        await reload();
+        // Review giro 2 (P2): same confirmed snapshot as above — the refused
+        // invite still rereads, but the switches stay painted meanwhile.
+        const confirmedInviteRefusal = Array.isArray(state.overrides)
+          ? state.overrides.map((row) => ({ ...row }))
+          : null;
+        // backlog:71a6574a review giro 3 (P1): the refused invite changed
+        // nothing, so the team in state is the truth to keep. The pending
+        // «invio in corso» row goes first: a refused grant leaves no row.
+        removeInviteSending(who);
+        const keptInviteRefusalMembers = snapshotMembers();
+        await reload({ keepOverrides: confirmedInviteRefusal, keepMembers: keptInviteRefusalMembers });
         state.inviteRefusal = message;
         render();
         sayIfHidden(message);
         return;
       }
-      await refresh();
     });
     invite.appendChild(send);
     if (state.inviteRefusal !== null) {
@@ -1352,11 +1820,23 @@ export function createSpaziAccessiView(deps) {
     // is the panel's headline: with the master off the five stay visible
     // with their own honest values but disabled, because they decide
     // nothing until the master is back on.
-    const master = masterEnabled(space.id, state.overrides);
+    // backlog:b139d83617f3: the stored switch corrected by the gate — a
+    // ceiling-kept space reads off and locked, with who can enable it,
+    // never «finché non la riaccendi» (there is nothing to re-flip here).
+    // The locked line branches on the viewer role like the Assistente
+    // panel: the titolare is told where to turn it on, never to ask
+    // themself (review rev-agent-crm-1126-4389fec29d94 P1).
+    const verdict = aiMasterVerdict({ storedOn: masterEnabled(space.id, state.overrides), gate: state.gate });
+    const master = verdict.on;
+    const lockedNotice = state.myRole === 'owner'
+      ? ASSISTANT_SPACE_DISABLED_OWNER_NOTICE
+      : ASSISTANT_SPACE_DISABLED_NOTICE;
     section.appendChild(el(doc, 'p', {
       text: master
         ? `AI dello spazio: accesa. Vale per tutto lo spazio ${space.name}. Quello che \u00E8 spento diventa una proposta da approvare.`
-        : `AI dello spazio: spenta. Vale per tutto lo spazio ${space.name}: le azioni dell\u2019AI diventano proposte da approvare, finch\u00E9 non la riaccendi; quello che fai tu resta com\u2019è.`,
+        : verdict.locked
+          ? `AI dello spazio: spenta. Vale per tutto lo spazio ${space.name}. ${lockedNotice}`
+          : `AI dello spazio: spenta. Vale per tutto lo spazio ${space.name}: le azioni dell\u2019AI diventano proposte da approvare, finch\u00E9 non la riaccendi; quello che fai tu resta com\u2019è.`,
       cls: 'bo-muted',
     }));
     const switches = [
@@ -1388,12 +1868,19 @@ export function createSpaziAccessiView(deps) {
         toggle.setAttribute('aria-checked', 'false');
         toggle.setAttribute('data-paused', 'true');
         texts.appendChild(el(doc, 'div', {
-          text: entry.enabled ? 'In pausa: riparte acceso quando riaccendi l\u2019AI.' : 'In pausa finch\u00E9 l\u2019AI dello spazio \u00E8 spenta.',
+          // backlog:b139d83617f3: under the ceiling lock nothing «riparte
+          // quando riaccendi» — flipping is refused up there, so every
+          // paused switch says only that it is paused.
+          text: verdict.locked || !entry.enabled
+            ? 'In pausa finch\u00E9 l\u2019AI dello spazio \u00E8 spenta.'
+            : 'In pausa: riparte acceso quando riaccendi l\u2019AI.',
           cls: 'bo-spazi-paused',
         }));
       }
       toggle.setAttribute('data-on', entry.enabled && !paused ? 'true' : 'false');
-      toggle.disabled = state.busy || paused;
+      // backlog:b139d83617f3: the locked master is not flippable — the flip
+      // would be refused by the ceiling, so no confirm opens for it.
+      toggle.disabled = state.busy || paused || (verdict.locked && entry.master === true);
       toggle.addEventListener('click', () => {
         state.confirmFlip = { key: entry.key, to: !entry.enabled };
         state.switchRefusal = null;
@@ -1420,6 +1907,8 @@ export function createSpaziAccessiView(deps) {
         yes.disabled = state.busy;
         if (busyOn((path) => path === '/api/space-permissions/set-permission')) uiMarkBusy(yes, 'Salvo…');
         yes.addEventListener('click', async () => {
+          let confirmed = null;
+          let keptMembers = null;
           try {
             await mutate('/api/space-permissions/set-permission', {
               spaceId: space.id,
@@ -1427,6 +1916,20 @@ export function createSpaziAccessiView(deps) {
               enabled: pending.to ? 'on' : 'off',
             });
             say(`\u00AB${entry.label}\u00BB ${pending.to ? 'accesa' : 'spenta'}.`);
+            // backlog:71a6574a: the 200 applied the flip — paint it now with
+            // live buttons; the refresh after it reconciles with the server.
+            // Review giro 1 (P2): the refresh clears the reads, so a click
+            // while the re-read is out painted «Permessi non disponibili.»
+            // instead of opening its confirm. The confirmed snapshot below
+            // paints until the GET lands; the server truth still wins.
+            applySwitchFlip(space.id, pending.key, pending.to);
+            confirmed = Array.isArray(state.overrides)
+              ? state.overrides.map((row) => ({ ...row }))
+              : null;
+            // backlog:71a6574a review giro 3 (P1): the team paints on while
+            // the flip re-read is out, like the confirmed switches above.
+            keptMembers = snapshotMembers();
+            render();
           } catch (error) {
             const failure = errorOf(error);
             // A server that cannot take the change right now (a 5xx with
@@ -1435,7 +1938,11 @@ export function createSpaziAccessiView(deps) {
             // no answer came at all (humanWriteError draws that line).
             const message = humanWriteError(failure, { failed: writeFailedText(failure, 'La modifica non \u00E8 riuscita. Riprova pi\u00F9 tardi.') });
             // One message, under the switch that failed; a toast only if it cannot show.
-            await reload();
+            // backlog:71a6574a review giro 3 (P1): the refused flip changed
+            // nothing, so the team in state is the truth to keep — only the
+            // overrides snapshot stays out (review P2, seguito).
+            keptMembers = snapshotMembers();
+            await reload({ keepMembers: keptMembers });
             state.confirmFlip = null;
             state.switchRefusal = { key: pending.key, message };
             render();
@@ -1443,7 +1950,7 @@ export function createSpaziAccessiView(deps) {
             return;
           }
           state.confirmFlip = null;
-          await refresh();
+          await refresh({ keepOverrides: confirmed, keepMembers: keptMembers });
           // backlog 3136d15da7bd: a flipped switch may be the space AI
           // master — the top AI bar re-reads it at once instead of naming
           // questions while the AI is off (or hiding that it is back on).
@@ -1546,7 +2053,7 @@ export function createSpaziAccessiView(deps) {
     }
   }
 
-  async function refresh({ skeleton = false } = {}) {
+  async function refresh({ skeleton = false, keepOverrides = null, keepMembers = null } = {}) {
     const mine = (generation += 1);
     const space = readActiveSpace().trim();
     // A space change drops the previous space's count before anything
@@ -1563,18 +2070,46 @@ export function createSpaziAccessiView(deps) {
     // shares one coalescing wrapper, so profile and members leave exactly
     // once per load (verifica 17/11: 11 caricamenti in 60 s dopo un 429).
     const readsClient = coalesceSpaceReads(client);
-    const countRead = space !== '' ? loadFixCount(readsClient, { spaceId: space }) : Promise.resolve(null);
     const hasSpace = resetLoadState(space);
-    const reads = hasSpace ? beginReads(space, readsClient) : null;
-    // A statistic that already landed paints as data, never as pending:
-    // the flag flips in the settlement turn, before the data paint below.
+    if (Array.isArray(keepOverrides)) {
+      // Review giro 1 (P2): a write the 200 just confirmed keeps its
+      // snapshot while the re-read is out — a click then paints against
+      // confirmed values, never «Permessi non disponibili.». The GET in
+      // loadCore still replaces this with the server truth (or its error).
+      state.overrides = keepOverrides.map((row) => ({ ...row }));
+    }
+    if (Array.isArray(keepMembers)) {
+      // backlog:71a6574a review giro 3 (P1): same promise for the team — the
+      // just-painted rows stay in state while the re-read is out, never
+      // «Team non disponibile.». The membership GET in loadCore still
+      // replaces this with the server truth (or its error).
+      state.members = keepMembers.map((row) => ({ ...row }));
+    }
+    // backlog:30f7ce51c87a: one aggregate per load, shared by both waves —
+    // the data reads it first, the statistic reuses its sections after.
+    const shared = hasSpace ? beginShared(space, readsClient) : null;
+    const reads = hasSpace ? beginReads(space, readsClient, shared) : null;
+    // backlog:30f7ce51c87a: the badge counts from the same summary the page
+    // reads — no extra round trips. Without a summary (or a failed one) the
+    // load falls back to the single reads, badge included.
+    const countRead = reads !== null && reads.fixRead !== undefined
+      ? reads.fixRead
+      : (space !== '' ? loadFixCount(readsClient, { spaceId: space }) : Promise.resolve(null));
+    // Voce 785aeb28bd18: the card statistic starts only after the data below
+    // landed and painted — never beside the roster. A statistic that already
+    // landed paints as data, never as pending: the flag flips in the
+    // settlement turn, before the data paint below.
     let statsDone = false;
-    if (reads !== null) {
-      reads.statsRead.then(
+    let stats = null;
+    const startStats = () => {
+      if (stats !== null || reads === null) return stats;
+      stats = beginStatReads(space, reads, readsClient, shared);
+      stats.statsRead.then(
         () => { statsDone = true; },
         () => { statsDone = true; },
       );
-    }
+      return stats;
+    };
     // backlog:1a96094db71d: on entry the page paints at once — tabs,
     // header, space cards and a skeleton where team and AI switches will
     // be — instead of «Carico…» for the whole of the reads. A refresh after
@@ -1602,6 +2137,9 @@ export function createSpaziAccessiView(deps) {
     if (!sameNodes(now, before) && !sameNodes(now, lastPaint)) return;
     render();
     if (reads === null) return;
+    // Voce 785aeb28bd18: the second wave starts only now that the data is
+    // on screen — the roster never queued behind the card reads.
+    const statsNow = startStats();
     // The statistic fills its tiles and the card line late. A space move
     // meanwhile belongs to the newer refresh; a repaint with nothing new
     // to show would only steal focus.
@@ -1614,11 +2152,17 @@ export function createSpaziAccessiView(deps) {
     const paintedPending = state.statsPending;
     const statBefore = state.stats.get(space);
     const connsBefore = state.spaceConns.get(space);
-    await loadStats(reads);
+    if (statsNow !== null) await loadStats(statsNow);
     state.statsPending = false;
+    // backlog:71a6574a: the profile resolved with the stats above — the
+    // self row reads its name or mailbox when the roster leaves it bare.
+    const profileMember = profileMemberOf(statsNow !== null ? await statsNow.profileRead : null);
+    const profileChanged = (profileMember?.name ?? null) !== (state.profileMember?.name ?? null)
+      || (profileMember?.email ?? null) !== (state.profileMember?.email ?? null);
+    state.profileMember = profileMember;
     if (mine !== generation) return;
     if (space === '' || readActiveSpace().trim() !== space) return;
-    if (!paintedPending && state.stats.get(space) === statBefore && state.spaceConns.get(space) === connsBefore) return;
+    if (!paintedPending && !profileChanged && state.stats.get(space) === statBefore && state.spaceConns.get(space) === connsBefore) return;
     if (!sameNodes(childrenOf(), lastPaint)) return;
     render();
   }

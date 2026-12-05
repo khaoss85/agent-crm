@@ -1,7 +1,7 @@
 {
   "implementationEvidenceContract": 1,
   "plan": "examples/solution-plans/govern-customer-identity.plan.json",
-  "planFingerprint": "298fa20ae1653f8a97d95526cb71be7d5dc882cc0440f46733f4d593122ea38e",
+  "planFingerprint": "4d7af637b66678cf8f5ca4b008be8e8e9b76668515f158160b83a410ce29cccc",
   "applicationInspectionFingerprint": "6b29d66d065311ac75c26f3d9436e31625523e61aefdcdf1337a864f66d58697",
   "requirements": [
     {
@@ -23,7 +23,7 @@
         {
           "kind": "source.artifact",
           "path": "packages/customer-data/src/operations.js",
-          "sha256": "a2b7b61405450d4563f3dcef12ab507aaa3645aa1bee7db21fda539c39101134"
+          "sha256": "1e000aae88677321f94c99355c41509f4f197d8e575a17de82fbed81bff99cb6"
         }
       ]
     },
@@ -87,7 +87,7 @@
         {
           "kind": "source.artifact",
           "path": "packages/customer-data/src/actions.js",
-          "sha256": "ad332928989232f4d3c99d2f2d8c59d7d9539eaf259ec7c862d24b658ad738ed"
+          "sha256": "aff61d70f8f39d00b51a9fc826d37220ff8cfa3b75490d42397db3271983591a"
         }
       ]
     },
@@ -110,7 +110,7 @@
         {
           "kind": "source.artifact",
           "path": "packages/customer-data/src/profile.js",
-          "sha256": "a9418a8587fa3f1aadbfce1d4821f81cf73879004e8a78b0e017ff3fca456dc5"
+          "sha256": "10b10be52a33cc29efe119b4ea2514c7e50ab3f9e5d7c4f2193fe370434d4981"
         }
       ]
     },
@@ -265,7 +265,7 @@
         {
           "kind": "source.artifact",
           "path": "apps/admin/public/admin-customer-data.js",
-          "sha256": "53722569723b4f439f210b199e8d171f930db413cb67ac4771813ef9bc6abfa1"
+          "sha256": "c6b429400a746786a75a58301e1db27b2bd51bb0af4c268066223c31d2509a21"
         }
       ],
       "partial": {

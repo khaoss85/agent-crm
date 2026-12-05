@@ -14,7 +14,11 @@ import { enforceAdminWriteGate } from './helpers/admin-strict-client.js';
 import assert from 'node:assert/strict';
 import {
   FORECAST_LEGEND,
-  REPORTING_BADGES,
+  channelsSummary,
+  channelWeekTotals,
+  hasSummaryData,
+  isAiSummaryLines,
+  summaryPath,
   REPORTING_CODE_FILES,
   REPORTING_CODE_LEDE,
   REPORTING_CURRENCY,
@@ -112,13 +116,22 @@ function harness(options = {}) {
   const copies = options.copies ?? null;
   const logLines = options.logLines ?? [];
   const dashboard = options.dashboard ?? MODEL;
+  // backlog:766e9cf9469e: the AI summary answer for /api/reporting/summary —
+  // by default the AI is off ({ lines: null }), so the header keeps the
+  // computed fallback like production with the AI disabled.
+  const summary = options.summary ?? { lines: null, reason: 'ai-disabled' };
   const view = createReportingView({
     doc,
     mount,
+    ...(options.spaceId === undefined ? {} : { spaceId: options.spaceId }),
     client: {
       request: async (path, options = {}) => {
         enforceAdminWriteGate(path, options);
         requests.push(path);
+        if (path.includes('/api/reporting/summary')) {
+          if (summary instanceof Error) throw summary;
+          return summary;
+        }
         if (path.includes('/api/reporting/dashboard')) {
           if (dashboard instanceof Error) throw dashboard;
           return dashboard;
@@ -266,17 +279,58 @@ test('without a proposal the button says so honestly, still with zero requests',
   assert.match(text, /Nessuna ridistribuzione da proporre/);
 });
 
-test('header shows user-word badges under the title (C2, backlog:1ce3a1f0)', async () => {
+test('526e1bf4bd28: the header carries no label row, only what the period brought', async () => {
   const { mount, view } = harness();
   await view.renderReporting();
-  const badges = mount.findAll('span').map((node) => node.textContent);
-  assert.deepEqual(REPORTING_BADGES, [
-    'Clienti, preventivi e vendite',
-    'Si toglie senza rompere niente',
-    'Fatto dal tuo agente di coding',
-  ]);
-  for (const badge of REPORTING_BADGES) {
-    assert.ok(badges.includes(badge), `badge renders: ${badge}`);
+  const spans = mount.findAll('span').map((node) => node.textContent);
+  for (const label of ['Clienti, preventivi e vendite', 'Si toglie senza rompere niente', 'Fatto dal tuo agente di coding']) {
+    assert.ok(!spans.includes(label), `no technical label under the title: ${label}`);
+  }
+  const lines = mount.findAll('p').map((node) => node.textContent);
+  assert.ok(lines.includes('28 nuovi clienti in 4 settimane, soprattutto da Instagram.'),
+    'the header says how many and from where');
+  assert.ok(lines.some((line) => /^Settimana del 19 ott: \d+, quella prima: \d+ \((in crescita|in calo|stabile)\)\.$/.test(line)),
+    'the second line compares the last two weeks');
+});
+
+test('526e1bf4bd28: channelsSummary reads the breakdown and stays silent on an empty one', () => {
+  assert.equal(channelsSummary({ weeks: [], channels: [], total: 0, undated: 0 }), null);
+  assert.equal(channelsSummary(null), null);
+  assert.deepEqual(channelsSummary({
+    weeks: [{ week: '2026-10-05', label: '5 ott' }],
+    channels: [{ channel: 'phone', total: 1, weeks: [1] }],
+    total: 1,
+    undated: 0,
+  }), ['1 nuovo cliente in una settimana, soprattutto da Telefono.']);
+  assert.deepEqual(channelsSummary({
+    weeks: [{ week: '2026-10-05', label: '5 ott' }, { week: '2026-10-12', label: '12 ott' }],
+    channels: [{ channel: 'whatsapp', total: 5, weeks: [4, 1] }, { channel: 'email', total: 2, weeks: [0, 2] }],
+    total: 7,
+    undated: 0,
+  }), ['7 nuovi clienti in 2 settimane, soprattutto da WhatsApp.', 'Settimana del 12 ott: 3, quella prima: 4 (in calo).']);
+});
+
+test('526e1bf4bd28: every bar segment carries value and channel, and a floor height', async () => {
+  const { mount, view } = harness({
+    dashboard: {
+      ...MODEL,
+      channels: {
+        weeks: [{ week: '2026-10-05', label: '5 ott' }, { week: '2026-10-12', label: '12 ott' }],
+        channels: [{ channel: 'whatsapp', total: 41, weeks: [1, 40] }, { channel: 'phone', total: 2, weeks: [2, 0] }],
+        total: 43,
+        undated: 0,
+      },
+    },
+  });
+  await view.renderReporting();
+  const segments = mount.findAll('div').filter((node) => String(node.getAttribute('class') ?? '') === 'bo-rep-week-seg');
+  assert.equal(segments.length, 3, 'one segment per channel with a count in the week');
+  assert.deepEqual(segments.map((node) => node.getAttribute('data-tip')).sort(), ['Telefono 2', 'WhatsApp 1', 'WhatsApp 40']);
+  for (const segment of segments) {
+    assert.equal(segment.getAttribute('title'), segment.getAttribute('data-tip'), 'the native title stays as fallback');
+    assert.equal(segment.getAttribute('tabindex'), '0', 'the tooltip is reachable from the keyboard');
+    const height = Number(/height:(\d+)px/.exec(segment.getAttribute('style'))?.[1]);
+    assert.ok(height >= 14, `a small value stays readable (${segment.getAttribute('data-tip')}: ${height}px)`);
   }
 });
 
@@ -460,9 +514,9 @@ test('an unknown channel renders under its raw name, never invented', async () =
   assert.match(text, /carrier-pigeon 2/);
 });
 
-test('an empty channel breakdown renders title, zero and empty bars, never blank (C20)', async () => {
+test('an empty channel breakdown says what to do, never blank and never a row of zeros (C20, 526e1bf4bd28)', async () => {
   const { mount, view } = harness({
-    dashboard: { ...MODEL, channels: { weeks: [], channels: [], total: 0, undated: 0 } },
+    dashboard: { ...MODEL, channels: { weeks: [{ week: '2026-10-05', label: '5 ott' }], channels: [], total: 0, undated: 0 } },
   });
   await view.renderReporting();
   const text = [
@@ -470,6 +524,35 @@ test('an empty channel breakdown renders title, zero and empty bars, never blank
   ].map((node) => node.textContent).join(' | ');
   assert.match(text, /Nuovi clienti per canale/);
   assert.match(text, /0 primi contatti da un canale/);
+  assert.match(text, /Ancora nessun nuovo cliente in queste settimane\./);
+  const add = mount.findAll('a').find((node) => node.textContent === 'Aggiungi un cliente');
+  assert.equal(add?.getAttribute('href'), '#/clienti/nuovo', 'the empty state opens the creation form, not the list');
+  assert.equal(mount.findAll('div').filter((node) => String(node.getAttribute('class') ?? '') === 'bo-rep-week').length, 0,
+    'no empty bars and no zero totals');
+});
+
+test('526e1bf4bd28: header summary and card share one emptiness rule and one weekly total', async () => {
+  const twoWeeks = [{ week: '2026-10-05', label: '5 ott' }, { week: '2026-10-12', label: '12 ott' }];
+  // Customers counted but none inside the weeks shown: no summary, empty card.
+  const outside = { total: 5, undated: 0, weeks: twoWeeks, channels: [{ channel: 'instagram', total: 5, weeks: [0, 0] }] };
+  assert.equal(channelsSummary(outside), null);
+  {
+    const { mount, view } = harness({ dashboard: { ...MODEL, channels: outside } });
+    await view.renderReporting();
+    const text = mount.findAll('p').map((node) => node.textContent).join(' | ');
+    assert.match(text, /Ancora nessun nuovo cliente in queste settimane\./);
+    assert.doesNotMatch(text, /nuovi clienti in 2 settimane/, 'the header says nothing the card does not draw');
+  }
+  // Non-integer weekly values count as zero in both places.
+  const fractional = { total: 3, undated: 0, weeks: twoWeeks, channels: [{ channel: 'whatsapp', total: 3, weeks: [1.5, 2] }] };
+  assert.deepEqual(channelWeekTotals(fractional), [0, 2]);
+  assert.match(channelsSummary(fractional)[1], /Settimana del 12 ott: 2, quella prima: 0 \(in crescita\)\./);
+  {
+    const { mount, view } = harness({ dashboard: { ...MODEL, channels: fractional } });
+    await view.renderReporting();
+    const totals = mount.findAll('span').filter((node) => String(node.getAttribute('class') ?? '') === 'bo-rep-week-total').map((node) => node.textContent);
+    assert.deepEqual(totals, ['0', '2'], 'bars show the same weekly totals as the header');
+  }
 });
 
 test('forecastStatus is on track at and past the obiettivo, honest below it (C13)', () => {
@@ -655,11 +738,13 @@ test('c3e66b36ddb7: every number comes from the declared analytics registry, rea
   }
   // …and the screen reads numbers from nowhere else: the dashboard route
   // (registry) and the operator's own report rows, never another query.
+  // backlog:766e9cf9469e: the summary route rewrites the same dashboard
+  // numbers through the model — a read-only rewrite, never new numbers.
   const { view, requests } = harness();
   await view.renderReporting();
   const sources = new Set(requests.map((path) => path.split('?')[0]));
   // The team roster only names the people (famiglia F5): it carries no number.
-  assert.deepEqual([...sources].sort(), ['/api/modules/reporting/records', '/api/reporting/dashboard', '/api/spine/memberships']);
+  assert.deepEqual([...sources].sort(), ['/api/modules/reporting/records', '/api/reporting/dashboard', '/api/reporting/summary', '/api/spine/memberships']);
 });
 
 test('c3e66b36ddb7: filters sit beside the title — one active period, Tutti and the person sigle', async () => {
@@ -785,6 +870,28 @@ test('48993bed7294: offers without a referente read «Senza referente», never �
     '1 primo contatto da un canale nelle 4 settimane dal 26 ott al 22 nov · ogni cliente conta una volta, nel canale del primo contatto');
 });
 
+// backlog:02e4b848 (verifica 19/11: il sottotitolo di novembre dice «al 22 nov»,
+// tre giorni dopo oggi): con il tetto del server il sottotitolo si ferma a oggi.
+test('02e4b848: il sottotitolo del mese in corso non nomina giorni futuri', async () => {
+  const { channelsLede } = await import('../apps/admin/public/admin-reporting.js');
+  assert.equal(channelsLede({
+    total: 8,
+    weeks: [{ week: '2026-10-26' }, { week: '2026-11-02' }, { week: '2026-11-09' }, { week: '2026-11-16' }],
+    end: '2026-11-19',
+  }),
+  '8 primi contatti da un canale nelle 4 settimane dal 26 ott al 19 nov · ogni cliente conta una volta, nel canale del primo contatto');
+  // Un tetto illeggibile o fuori dalle settimane mostrate: la domenica dell'ultima settimana, come prima.
+  assert.equal(channelsLede({
+    total: 7,
+    weeks: [
+      { week: '2026-09-28' }, { week: '2026-10-05' }, { week: '2026-10-12' },
+      { week: '2026-10-19' }, { week: '2026-10-26' },
+    ],
+    end: 'non-una-data',
+  }),
+  '7 primi contatti da un canale nelle 5 settimane dal 28 set al 1 nov · ogni cliente conta una volta, nel canale del primo contatto');
+});
+
 // backlog:ed6bae5e5c0d (verifica indipendente 18/11: la colonna conta le
 // offerte aperte ma le chiama preventivi): l'intestazione dice «Offerte
 // aperte», ciò che conta davvero, e la riga mostra vinte e tasso del periodo.
@@ -814,4 +921,192 @@ test('channelsLede with a malformed week never throws', async () => {
     '1 primo contatto da un canale',
   );
   assert.equal(channelsLede({ total: 0, weeks: [] }), '0 primi contatti da un canale');
+});
+
+test('restyle 54b9a2a2706f: il valore aperto si legge «€ + USD», mai nascosto dietro «Solo EUR mostrati»', async () => {
+  const kpis = MODEL.kpis.map((kpi) => (kpi.id === 'open-value'
+    ? { ...kpi, also: { display: '30 USD', count: 1 } }
+    : kpi));
+  const { mount, view } = harness({ dashboard: { ...MODEL, kpis } });
+  await view.renderReporting();
+  const strong = mount.findAll('strong').map((node) => node.textContent);
+  assert.ok(strong.includes('26.000 € + 30 USD'), strong.join(' | '));
+  assert.ok(strong.includes('14.000 €'), 'a card without other currencies stays as it is');
+  const text = mount.findAll('p').map((node) => node.textContent).join(' | ');
+  assert.ok(!text.includes('Solo EUR mostrati'), text);
+  assert.ok(text.includes('Valore aperto e vinte contano anche USD'), text);
+});
+
+test('review Muse #1108: il conteggio segue il valore — «· 1 in altre valute»', async () => {
+  const kpis = MODEL.kpis.map((kpi) => (kpi.id === 'open-value' ? { ...kpi, also: { display: '30 USD', count: 1 } } : kpi));
+  const { mount, view } = harness({ dashboard: { ...MODEL, kpis } });
+  await view.renderReporting();
+  const spans = mount.findAll('span').map((node) => node.textContent);
+  assert.ok(spans.includes('6 preventivi aperti · 1 in altre valute'), spans.join(' | '));
+});
+
+/**
+ * backlog:766e9cf9469e: the two lines at the top of the Reporting screen,
+ * written by the AI from the period's own numbers. The header first paints
+ * the computed fallback of 526e1bf4bd28, then replaces it only with an
+ * answer of exactly two lines; with the AI off, failing or empty the
+ * fallback stays and the header never shows an error.
+ */
+
+const summaryHostOf = (mount) => mount.findAll('div')
+  .find((node) => node.getAttribute('class') === 'bo-rep-summary');
+
+const summaryLinesOf = (mount) => (summaryHostOf(mount)?.childNodes ?? [])
+  .map((node) => node.textContent);
+
+test('766e9cf9469e: summaryPath pins the periodo/persona recalculation contract', () => {
+  assert.equal(summaryPath({ period: '2026-10', owner: null }), '/api/reporting/summary?period=2026-10');
+  assert.equal(
+    summaryPath({ period: '2026-10', owner: 'maria rossi' }),
+    '/api/reporting/summary?period=2026-10&owner=maria+rossi',
+  );
+  assert.equal(
+    summaryPath({ period: '2026-10', owner: null, spaceId: 'presti' }),
+    '/api/reporting/summary?period=2026-10&spaceId=presti',
+    'the space rides the request so the model spends on the active space',
+  );
+});
+
+test('766e9cf9469e: the summary request carries the shell active space', async () => {
+  const { view, requests } = harness({ spaceId: () => 'presti' });
+  await view.renderReporting();
+  await tick();
+  const summaryRequests = requests.filter((path) => path.includes('/api/reporting/summary'));
+  assert.equal(summaryRequests.length, 1);
+  assert.match(summaryRequests[0], /spaceId=presti/);
+});
+
+test('766e9cf9469e: only exactly two non-empty lines may replace the fallback', () => {
+  assert.equal(isAiSummaryLines(['Prima riga con 28 clienti.', 'Seconda riga con 5 contro 9.']), true);
+  assert.equal(isAiSummaryLines(null), false, 'AI off: the fallback stays');
+  assert.equal(isAiSummaryLines({ lines: ['a', 'b'] }), false, 'a wrapped payload never replaces');
+  assert.equal(isAiSummaryLines(['Solo una riga.']), false);
+  assert.equal(isAiSummaryLines(['  ', 'Seconda riga.']), false, 'a blank line never paints');
+  assert.equal(isAiSummaryLines(['a', 'b', 'c']), false);
+  assert.equal(isAiSummaryLines('due righe'), false, 'an error page never paints');
+});
+
+test('766e9cf9469e: with the AI on the header shows its two lines on the period', async () => {
+  const ai = ['Il periodo ha portato 28 nuovi clienti, soprattutto da Instagram.', 'Ultima settimana 5 contro 9 di quella prima, in calo.'];
+  const { mount, view, requests } = harness({ summary: { lines: ai, reason: 'ai' } });
+  await view.renderReporting();
+  await tick();
+  assert.deepEqual(summaryLinesOf(mount), ai, 'the AI lines replace the computed fallback');
+  const summaryRequests = requests.filter((path) => path.includes('/api/reporting/summary'));
+  assert.equal(summaryRequests.length, 1);
+  assert.match(summaryRequests[0], /period=20\d\d-\d\d/);
+  const text = mount.findAll('p').map((node) => node.textContent).join(' | ');
+  assert.doesNotMatch(text, /nuovi clienti in 4 settimane/, 'the fallback lines are replaced, not doubled');
+});
+
+test('766e9cf9469e: with the AI off, failing or empty the computed fallback stays with no error', async () => {
+  for (const [name, summary] of [
+    ['off', { lines: null, reason: 'ai-disabled' }],
+    ['empty period', { lines: null, reason: 'empty' }],
+    ['unparseable', { lines: null, reason: 'unparseable' }],
+    ['network failure', new Error('boom')],
+  ]) {
+    const { mount, view } = harness({ summary });
+    await view.renderReporting();
+    await tick();
+    const lines = summaryLinesOf(mount);
+    assert.ok(lines.includes('28 nuovi clienti in 4 settimane, soprattutto da Instagram.'),
+      `${name}: the computed fallback stays`);
+    const text = mount.findAll('p').map((node) => node.textContent).join(' | ');
+    assert.doesNotMatch(text, /non disponibile|riprova|errore/i, `${name}: no error text in the header`);
+  }
+});
+
+// Review Muse rev-agent-crm-1163-abb9b6b317dc (P2, backlog:766e9cf9469e):
+// a rejected summary request is never silent — name/status/code go to the
+// injected log — while resolved fallbacks (off/empty/unparseable) stay
+// silent. The header keeps the computed fallback in every case.
+test('766e9cf9469e: a failing summary request logs, resolved fallbacks stay silent', async () => {
+  for (const [name, summary, logged] of [
+    ['off', { lines: null, reason: 'ai-disabled' }, false],
+    ['empty period', { lines: null, reason: 'empty' }, false],
+    ['unparseable', { lines: null, reason: 'unparseable' }, false],
+    ['network failure', new Error('boom'), true],
+  ]) {
+    const { mount, view, logLines } = harness({ summary });
+    await view.renderReporting();
+    await tick();
+    const lines = summaryLinesOf(mount);
+    assert.ok(lines.includes('28 nuovi clienti in 4 settimane, soprattutto da Instagram.'),
+      `${name}: the computed fallback stays`);
+    assert.equal(
+      logLines.some(([message]) => message === 'reporting summary request failed'),
+      logged,
+      `${name}: the failure is ${logged ? 'logged' : 'silent'}`,
+    );
+  }
+});
+
+test('766e9cf9469e: periodo/persona change refetches the two lines', async () => {
+  const first = ['Prima risposta con 28 clienti.', 'Confronto con 5 contro 9.'];
+  const second = ['Seconda risposta con 7 clienti.', 'Confronto con 3 contro 4.'];
+  const answers = [first, second];
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const requests = [];
+  const view = createReportingView({
+    doc,
+    mount,
+    client: {
+      request: async (path, options = {}) => {
+        enforceAdminWriteGate(path, options);
+        requests.push(path);
+        if (path.includes('/api/reporting/summary')) return { lines: answers.shift() ?? first, reason: 'ai' };
+        if (path.includes('/api/reporting/dashboard')) return MODEL;
+        return { items: BUNDLE_ROWS };
+      },
+    },
+    navigate: () => {},
+    log: () => {},
+  });
+  await view.renderReporting();
+  await tick();
+  assert.deepEqual(summaryLinesOf(mount), first);
+  const people = mount.findAll('button').find((node) => node.getAttribute('data-owner') === 'bob');
+  assert.ok(people, 'the persona filter renders');
+  people.dispatch('click', {});
+  await tick(10);
+  const summaryRequests = requests.filter((path) => path.includes('/api/reporting/summary'));
+  assert.equal(summaryRequests.length, 2, 'a persona change refetches the lines');
+  assert.match(summaryRequests[1], /owner=bob/);
+  assert.deepEqual(summaryLinesOf(mount), second, 'the header shows the new period lines');
+});
+
+test('766e9cf9469e: hasSummaryData mirrors the server no-data rule', () => {
+  assert.equal(hasSummaryData(MODEL), true, 'the month with customers and movement asks');
+  assert.equal(
+    hasSummaryData({ channels: { total: 0 }, team: [{ owner: 'alice', openCount: 0, wonCount: 1, lostCount: 0 }] }),
+    true,
+    'a won movement alone still asks',
+  );
+  assert.equal(hasSummaryData({ channels: { total: 0 }, team: [] }), false, 'no customers, no movement: nothing to rewrite');
+  assert.equal(hasSummaryData({ channels: { total: 0 }, team: [{ owner: 'alice' }] }), false, 'unreadable counts read as no data');
+  assert.equal(hasSummaryData({}), false);
+  assert.equal(hasSummaryData(null), false);
+});
+
+test('766e9cf9469e: an empty period sends no summary request at all', async () => {
+  const empty = {
+    ...MODEL,
+    team: [],
+    owners: [],
+    channels: { weeks: [], channels: [], total: 0, undated: 0 },
+  };
+  const { mount, view, requests } = harness({ dashboard: empty });
+  await view.renderReporting();
+  await tick();
+  assert.ok(!requests.some((path) => path.includes('/api/reporting/summary')),
+    'empty period: the screen never asks the model');
+  const text = mount.findAll('p').map((node) => node.textContent).join(' | ');
+  assert.doesNotMatch(text, /non disponibile|riprova|errore/i, 'no error text for an empty period');
 });

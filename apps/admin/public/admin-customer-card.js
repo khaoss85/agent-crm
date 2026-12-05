@@ -1,14 +1,15 @@
 // @ts-check
 
 import { elFor, uiAddOption, uiBusy, uiIcon, uiMarkBusy, uiSkeleton } from './admin-ui.js'; // BO-F6-02: the single component library.
-import { apiErrorToFormErrors, customerInitials, formatAmount, humanReadError, humanWriteError, isNotComposedFailure, pendingRequestId, readBackPending } from './admin-core.js';
+import { apiErrorToFormErrors, customerInitials, formatAmount, humanReadError, humanWriteError, isNotComposedFailure, logWriteFailure, pendingRequestId, readBackPending } from './admin-core.js';
 import { activityReceived, channelState, countedChannel, identitySyncText } from './admin-channels-count.js';
 import { directionOf, matchConnections } from './admin-connectors.js';
-import { readProfile } from './admin-profilo.js';
+import { readCachedProfile, readProfile } from './admin-profilo.js';
 import { bindAdminMutations } from './admin-submission.js';
 import { SYNC_LABELS, auditActorLabel, authorName, offerCreatorLabel, OFFER_AUDIT_LIMIT, isTechnicalMemberText, italianDateTime, offerStageLabel, offerStateLabel, personOf, plural, readableName, stageMoveLabels, stageMoveOf, teamPeople, upperFirst } from './admin-labels.js';
-import { openOfferPanel, offerShareMessage, offerShareUrl } from './admin-offer-panel.js';
+import { openOfferPanel, offerShareMessage, offerShareShortLabel, offerShareUrl, OFFER_SHARE_LIVE_LINK_LOST } from './admin-offer-panel.js';
 import { openAppointmentPanel } from './admin-appointment-panel.js';
+import { mergeHandoffIntoDraft } from './admin-composer-handoff.js';
 import { knownNumbers, openCallNumberPanel } from './admin-call-number.js';
 import { openSchedaWindow } from './admin-scheda-window.js';
 import { cleanMessageBody, cleanPreviewText, decodeHtmlEntities, isPlaceholderBody, messagePreview } from './admin-message-preview.js';
@@ -330,6 +331,39 @@ export function shownOfferState(first, fromQuote, opportunities, pipelines) {
 }
 
 /**
+ * Backlog d4270d5efebe, review #1142: whether the quote-linked opportunity
+ * counts toward the Clienti list «Valore offerta», by the same rule the list
+ * uses (backlog:1adf95307b31, packages/core/src/pipeline-registry.js): a row
+ * filed under the composed opportunity pipeline reads through its stage type
+ * (open/renewal hold value), anything else through the canonical stage
+ * (won/lost close it). The scheda paints the linked value only when open, so
+ * a closed figure never reads as the list figure.
+ * @param {any} linkedOffer the profile opportunity row the quote was made for
+ * @param {unknown} pipelines `/api/schema` pipelines
+ * @returns {boolean}
+ */
+export function isLinkedOfferOpen(linkedOffer, pipelines) {
+  if (!linkedOffer || typeof linkedOffer !== 'object') return false;
+  const key = typeof linkedOffer.pipelineStage === 'string' && linkedOffer.pipelineStage !== '' ? linkedOffer.pipelineStage : null;
+  const rowPipeline = typeof linkedOffer.pipelineKey === 'string' && linkedOffer.pipelineKey !== '' ? linkedOffer.pipelineKey : null;
+  const list = Array.isArray(pipelines) ? pipelines : [];
+  const composed = list.find((pipeline) => pipeline !== null && typeof pipeline === 'object'
+    && pipeline.module === 'opportunity' && Array.isArray(pipeline.stages)) ?? null;
+  if (key !== null && composed !== null && rowPipeline === composed.name) {
+    const stage = composed.stages.find((entry) => entry !== null && typeof entry === 'object' && entry.key === key) ?? null;
+    if (stage !== null) return stage.type === 'open' || stage.type === 'renewal';
+  }
+  const canonical = linkedOffer.stage;
+  return typeof canonical === 'string' && canonical !== 'won' && canonical !== 'lost'
+    && LINKED_OFFER_OPEN_STAGES.has(canonical);
+}
+
+// The canonical open stages the list falls back to outside any composed
+// pipeline (packages/core/src/schema.js OPPORTUNITY_STAGES minus the
+// won/lost closers) — the same fallback backlog:1adf95307b31 uses.
+const LINKED_OFFER_OPEN_STAGES = new Set(['discovery', 'qualification', 'proposal', 'approval_pending', 'negotiation']);
+
+/**
  * Backlog 1e939a362c7c: the «Cambia stato» menu of the scheda offer line,
  * for every offer — a quote line acts on the opportunity it was made for.
  * An offer placed on a composed pipeline moves through that pipeline's
@@ -590,6 +624,16 @@ const isEnrichmentAiUnavailable = (error) => error !== null && typeof error === 
     || /** @type {any} */ (error).status === 503);
 
 export const ENRICHMENT_EXTRACT_TIMEOUT_MS = 60000;
+/**
+ * Backlog c61b882bbf2a (prova del Mac 18/11 sul live: la scheda restò sui
+ * riquadri scheletro oltre 60 s senza nessun messaggio mentre lo spazio si
+ * riavviava): oltre questa soglia con il profilo ancora in volo la scheda
+ * mostra un messaggio in italiano con un nuovo tentativo, al posto degli
+ * scheletri muti del profilo. Il messaggio sparisce quando i dati arrivano
+ * (la pittura finale non lo conosce). DECISION (to be confirmed): 10 s —
+ * oltre il budget della prima ondata (3 s) ma molto prima del minuto muto.
+ */
+export const PROFILE_SLOW_MS = 10 * 1000;
 /**
  * Backlog e5e3e886, seguito 17/11 (ANSWER 14/11 punto 2): «Estraggo…» never
  * spins without end — a run that answers nothing within the timeout refuses
@@ -1069,11 +1113,15 @@ const NOTE_TOO_LONG = `La nota è troppo lunga: al massimo ${NOTE_MAX} caratteri
 
 /**
  * Device dictation for the post-call voice note (voce 5036bc435465): the
- * browser's own speech recognition transcribes on the device, so no audio
- * ever leaves the phone. Answers null (like the probe) where the browser
- * has no recognition; otherwise a `{ stop }` handle delivering said text
- * to `hooks.onText` and the end to `hooks.onEnd`.
- * @param {any} docNode @param {{ onText?: (text: string) => void, onEnd?: () => void, probe?: boolean }} [hooks]
+ * browser's own speech recognition (voce 8f1dbd7a3c5e: the browser can
+ * transcribe locally or send audio to a remote recognition service).
+ * Answers null (like the probe) where
+ * the browser has no recognition; otherwise a `{ stop }` handle delivering
+ * said text to `hooks.onText`, recognition errors to `hooks.onError`
+ * ('denied' for a refused microphone, 'unavailable' where no microphone
+ * can be opened, 'service-blocked' for a refused recognition service)
+ * and the end to `hooks.onEnd`.
+ * @param {any} docNode @param {{ onText?: (text: string) => void, onEnd?: () => void, onError?: (kind: string) => void, probe?: boolean }} [hooks]
  */
 export function defaultDeviceDictate(docNode, hooks = {}) {
   const view = docNode?.defaultView ?? null;
@@ -1104,7 +1152,15 @@ export function defaultDeviceDictate(docNode, hooks = {}) {
     }
   };
   instance.onend = () => hooks?.onEnd?.();
-  instance.onerror = () => hooks?.onEnd?.();
+  instance.onerror = (event) => {
+    // Voce 8f1dbd7a3c5e: a refused microphone is not a silent stop — the
+    // panel must say the microphone is blocked and how to go on.
+    const code = typeof event?.error === 'string' ? event.error : '';
+    if (code === 'not-allowed') hooks?.onError?.('denied');
+    else if (code === 'service-not-allowed') hooks?.onError?.('service-blocked');
+    else if (code === 'audio-capture') hooks?.onError?.('unavailable');
+    hooks?.onEnd?.();
+  };
   try {
     instance.start();
   } catch {
@@ -1139,6 +1195,25 @@ export function noteRefusalText(error) {
     return `La nota non è stata accettata: scrivi un testo semplice, da 1 a ${NOTE_MAX} caratteri.`;
   }
   return humanWriteError(error, { failed: 'Nota non salvata. Riprova più tardi.' });
+}
+
+/**
+ * What a refused custom-field value says (backlog:ed03a20360d5, verifica Mac
+ * 20/11: «—» svuota, un 400 senza spiegazione no): a validation refusal
+ * reads the reason the server named — retrying the same value would meet
+ * the same refusal, so never «Riprova più tardi». Anything the server did
+ * not name keeps the write's own wording.
+ * @param {unknown} error
+ */
+export function fieldValueRefusalText(error) {
+  const record = error !== null && typeof error === 'object' ? /** @type {any} */ (error) : {};
+  const code = typeof record.code === 'string' ? record.code : '';
+  const status = typeof record.status === 'number' ? record.status : null;
+  if (code === 'VALIDATION_ERROR' || code === 'VALIDATION_FAILED' || status === 400 || status === 422) {
+    const said = String(record.message ?? '').trim();
+    if (said !== '') return said;
+  }
+  return humanWriteError(error, { failed: 'Campo non salvato: il server non risponde, riprova tra poco.' });
 }
 
 /**
@@ -1290,6 +1365,16 @@ export function createCustomerCardView(deps) {
       const timer = setTimeout(resolve, ms);
       if (timer && typeof timer === 'object' && typeof timer.unref === 'function') timer.unref();
     });
+  // Backlog c61b882bbf2a: the slow-profile clock — its own seam like the
+  // first-wave budget above, so tests fire it without real time and the
+  // load backstop never sits among the screen's user-facing `wait` pauses.
+  // Unref'd where the host allows it, so an idle process never waits on it.
+  const profileSlowWait = typeof deps.profileSlowWait === 'function'
+    ? deps.profileSlowWait
+    : (ms) => new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      if (timer && typeof timer === 'object' && typeof timer.unref === 'function') timer.unref();
+    });
   // Voce d525f4aa48b2: the BO-F0-04 assistant seam. Without a shell panel the
   // button toasts the ⌘K hint, like the Clienti seam in app.js.
   const onAskAi = typeof deps.onAskAi === 'function' ? deps.onAskAi : null;
@@ -1311,6 +1396,30 @@ export function createCustomerCardView(deps) {
    * @type {{ remember: (resource: unknown, id: unknown, name: unknown) => void, get: (resource: unknown, id: unknown) => string | null } | null}
    */
   const knownNames = deps.knownNames && typeof deps.knownNames.get === 'function' ? deps.knownNames : null;
+  // backlog:ab7c38cbcca5: the offer message handed over by the offer page.
+  const composerHandoff = deps.composerHandoff && typeof deps.composerHandoff.take === 'function'
+    ? deps.composerHandoff : null;
+  /** The «Scrivi» opener of the shown scheda, set when its Azioni rapide paint. @type {null | ((card: any, navCtx: any, preferChannel?: string | null) => void)} */
+  let composerOpener = null;
+  /**
+   * backlog:19adbbb982ef: clipboard write that never throws — false sends the
+   * operator to the pill's own link. A denied clipboard stays diagnosable.
+   * @param {string} text
+   */
+  const copyToClipboard = async (text) => {
+    try {
+      const clipboard = doc?.defaultView?.navigator?.clipboard
+        ?? (typeof navigator !== 'undefined' ? navigator.clipboard : null);
+      if (!clipboard || typeof clipboard.writeText !== 'function') return false;
+      await clipboard.writeText(text);
+      return true;
+    } catch (error) {
+      if (typeof console !== 'undefined' && typeof console.error === 'function') {
+        console.error('[bo] copia negli appunti non riuscita', { name: error?.name ?? null });
+      }
+      return false;
+    }
+  };
   const emitTitle = (name) => {
     const title = typeof name === 'string' && name.trim() !== '' ? name.trim() : null;
     if (titleKnown && title === lastTitle) return;
@@ -1379,7 +1488,7 @@ export function createCustomerCardView(deps) {
       }
     };
     const promise = Promise.all([
-      readProfile(client, (_label, status) => warn('profile', { code: 'PROFILE_UNREADABLE', status })),
+      readCachedProfile(client, (_label, status) => warn('profile', { code: 'PROFILE_UNREADABLE', status })),
       client.request(`/api/connectors?spaceId=${encodeURIComponent(spaceId)}`)
         .then((sync) => (Array.isArray(sync?.connectors) ? sync.connectors : []), (error) => {
           warn('channels', error);
@@ -1791,6 +1900,16 @@ export function createCustomerCardView(deps) {
   }
 
 
+  /**
+   * Review Muse #1107 (P2): the archive / restore / delete write in flight,
+   * per contact, held by the view — every repaint (paintPartial,
+   * buildAndShow) builds new buttons, so the guard cannot live on a node.
+   * While a write flies all three actions paint disabled and a second
+   * click sends nothing.
+   * @type {Map<string, { action: string, key: string }>}
+   */
+  const contactWrites = new Map();
+
   function header(panel, card, resource, id, profile = null) {
     // BO-F6-09 fetta 2a: ghost back button, avatar with initials, H1 name
     // and the stato pill. The meta line (città · provenienza · referente) is
@@ -1844,7 +1963,182 @@ export function createCustomerCardView(deps) {
     else if (shownCompanyName(card)) meta.appendChild(el('span', 'bo-scheda-sub', shownCompanyName(card)));
     titles.appendChild(meta);
     head.appendChild(titles);
+    if (resource === 'contact' && typeof id === 'string' && id !== '') head.appendChild(contactTools(card, id));
     panel.appendChild(head);
+  }
+
+  /**
+   * Voce 91c92940274c (Dan 19/11: «sui contatti non c'è la possibilità di
+   * archiviare/cancellare quelli che non voglio»). Two quiet buttons in the
+   * scheda head, never a menu to hunt for:
+   * - «Archivia» is one click: the contact leaves lists and counts (it is
+   *   found again under «Archiviati»), the toast keeps «Annulla» to bring
+   *   it back, and the screen goes back to Clienti;
+   * - «Elimina» is final, so it asks on the spot (never a native dialog)
+   *   and says what stays: the audit trace. A contact with offers can only
+   *   be archived: the server says so (409) and the strip offers Archivia.
+   * An archived contact opened again shows a strip with «Ripristina».
+   * @param {any} card @param {string} id
+   */
+  function contactTools(card, id) {
+    const tools = el('div', 'bo-scheda-head-tools');
+    const path = `/api/contacts/${encodeURIComponent(id)}`;
+    const name = typeof card?.name === 'string' && card.name.trim() !== '' ? card.name.trim() : 'questo contatto';
+    const button = (label, action, cls = 'ui-btn ui-btn-secondary') => {
+      const node = el('button', cls, label);
+      node.setAttribute('type', 'button');
+      node.setAttribute('data-action', action);
+      return node;
+    };
+    const say = el('p', 'bo-scheda-tools-note');
+    // aria-live, not role=status: the scheda keeps one status line per
+    // section, read by position; this note speaks only after a refusal.
+    say.setAttribute('aria-live', 'polite');
+    say.setAttribute('hidden', '');
+    const tell = (text) => {
+      say.textContent = text;
+      if (text === '') say.setAttribute('hidden', '');
+      else say.removeAttribute('hidden');
+    };
+    const refusal = (error, failed, action) => {
+      // Only the named service verdict selects special wording. A bare
+      // 409/503 keeps its actual cause and the shared failure handling.
+      const code = String(error?.code ?? error?.body?.error?.code ?? '');
+      if (code === 'CONTACT_HAS_OPPORTUNITIES') {
+        logWriteFailure(error);
+        return 'Questo contatto ha offerte collegate: si può archiviare, non eliminare.';
+      }
+      if (code === 'CONTACT_SERVICE_UNAVAILABLE') {
+        logWriteFailure(error);
+        const subject = { archive: 'Archiviazione non ancora attiva', restore: 'Ripristino non ancora attivo', delete: 'Eliminazione non ancora attiva' }[action];
+        return `${subject} su questo rilascio: riprova dopo l’aggiornamento.`;
+      }
+      return humanWriteError(error, { failed });
+    };
+    /** @type {any[]} */
+    const actionNodes = [];
+    const busy = (node, on) => {
+      for (const each of actionNodes) {
+        if (on) each.setAttribute('disabled', '');
+        else each.removeAttribute('disabled');
+      }
+      if (on) node.setAttribute('aria-busy', 'true');
+      else node.removeAttribute('aria-busy');
+    };
+    /**
+     * One write at a time per contact, across repaints.
+     * @param {string} action @param {(key: string) => Promise<any>} send
+     */
+    const write = async (action, send) => {
+      // A write already in flight for this contact (from this paint or an
+      // earlier one): never a second request.
+      if (contactWrites.has(id)) return { skipped: true };
+      const entry = { action, key: submissions.issueKey() };
+      contactWrites.set(id, entry);
+      try {
+        await send(entry.key);
+        return { ok: true };
+      } catch (error) {
+        return { error };
+      } finally {
+        if (contactWrites.get(id) === entry) contactWrites.delete(id);
+      }
+    };
+    const restore = (key) => client.request(`${path}/restore`, { method: 'POST', idempotencyKey: key, body: JSON.stringify({}) });
+    const archivedAt = typeof card?.archivedAt === 'string' && card.archivedAt !== '' ? card.archivedAt : null;
+    if (archivedAt !== null) {
+      tools.setAttribute('data-archived', 'true');
+      tools.appendChild(el('span', 'bo-scheda-archived-pill', 'Archiviato'));
+      const back = button('Ripristina', 'contact-restore', 'ui-btn ui-btn-primary');
+      actionNodes.push(back);
+      back.addEventListener('click', async () => {
+        busy(back, true);
+        const result = await write('restore', restore);
+        if (result.skipped) return;
+        if (result.error) {
+          busy(back, false);
+          tell(refusal(result.error, 'Contatto non ripristinato. Riprova più tardi.', 'restore'));
+          return;
+        }
+        toast('Contatto ripristinato');
+        await renderCard('contact', id);
+      });
+      tools.appendChild(back);
+      if (contactWrites.has(id)) busy(back, true);
+      tools.appendChild(say);
+      return tools;
+    }
+    const archive = button('Archivia', 'contact-archive');
+    archive.setAttribute('title', 'Toglilo da liste e conteggi: lo ritrovi in «Archiviati»');
+    const drop = button('Elimina', 'contact-delete', 'ui-btn ui-btn-secondary bo-scheda-danger');
+    drop.setAttribute('title', 'Eliminalo per sempre');
+    const doArchive = async () => {
+      busy(archive, true);
+      tell('');
+      const result = await write('archive', (key) => client.request(`${path}/archive`, { method: 'POST', idempotencyKey: key, body: JSON.stringify({}) }));
+      if (result.skipped) return;
+      if (result.error) {
+        busy(archive, false);
+        tell(refusal(result.error, 'Contatto non archiviato. Riprova più tardi.', 'archive'));
+        return;
+      }
+      toast(`${name} archiviato`, false, {
+        action: {
+          label: 'Annulla',
+          run: async () => {
+            const undo = await write('restore', restore);
+            if (undo.skipped) return;
+            if (undo.error) {
+              toast(refusal(undo.error, 'Contatto non ripristinato: lo trovi in «Archiviati».', 'restore'), true);
+              return;
+            }
+            toast('Contatto ripristinato');
+            navigate(`#/customer-card/contact/${encodeURIComponent(id)}`);
+          },
+        },
+      });
+      navigate('#/customer-data');
+    };
+    archive.addEventListener('click', doArchive);
+    const confirmRow = el('div', 'bo-scheda-confirm');
+    confirmRow.setAttribute('hidden', '');
+    confirmRow.setAttribute('data-confirm', 'contact-delete');
+    confirmRow.appendChild(el('span', undefined, `Eliminare ${name} per sempre? Spariscono scheda e dati; resta solo la traccia di chi l’ha fatto.`));
+    const sure = button('Elimina per sempre', 'contact-delete-confirm', 'ui-btn ui-btn-danger');
+    const keep = button('Annulla', 'contact-delete-cancel');
+    confirmRow.appendChild(sure);
+    confirmRow.appendChild(keep);
+    drop.addEventListener('click', () => {
+      tell('');
+      confirmRow.removeAttribute('hidden');
+      drop.setAttribute('hidden', '');
+    });
+    keep.addEventListener('click', () => {
+      confirmRow.setAttribute('hidden', '');
+      drop.removeAttribute('hidden');
+    });
+    sure.addEventListener('click', async () => {
+      busy(sure, true);
+      const result = await write('delete', (key) => client.request(path, { method: 'DELETE', idempotencyKey: key, body: JSON.stringify({}) }));
+      if (result.skipped) return;
+      if (result.error) {
+        busy(sure, false);
+        confirmRow.setAttribute('hidden', '');
+        drop.removeAttribute('hidden');
+        tell(refusal(result.error, 'Contatto non eliminato. Riprova più tardi.', 'delete'));
+        return;
+      }
+      toast(`${name} eliminato`);
+      navigate('#/customer-data');
+    });
+    actionNodes.push(archive, drop, sure);
+    tools.appendChild(archive);
+    tools.appendChild(drop);
+    tools.appendChild(confirmRow);
+    tools.appendChild(say);
+    // A write still in flight from an earlier paint keeps every action off.
+    if (contactWrites.has(id)) busy(archive, true);
+    return tools;
   }
 
   /**
@@ -1989,6 +2283,9 @@ export function createCustomerCardView(deps) {
   }
 
   function quickActions(box, card, navCtx, extra = {}) {
+    // backlog:ab7c38cbcca5: the composer opener lives in this scope; the
+    // handed-over offer message (openHandedMessage) opens it from here.
+    composerOpener = openComposer;
     box.appendChild(el('h4', undefined, 'Azioni rapide'));
     const row = el('div', 'bo-scheda-actions');
     const phone = card?.phone?.available === true
@@ -2073,7 +2370,14 @@ export function createCustomerCardView(deps) {
       host: mount,
       customer: typeof card?.name === 'string' ? card.name : null,
       numbers,
-      ...(callAfterSave ? {} : { mode: 'save' }),
+      ...(callAfterSave ? {} : {
+        mode: 'save',
+        // backlog:28511aa43cc7: Annulla brings the composer back with the
+        // typed text — the draft survives through composerDrafts.
+        onCancel: typeof options.onCancel === 'function'
+          ? options.onCancel
+          : () => openComposer(card, navCtx, 'email'),
+      }),
       choose: async (number, held) => {
         if (held) {
           if (!callAfterSave) return null;
@@ -2283,7 +2587,20 @@ export function createCustomerCardView(deps) {
           body: JSON.stringify(callBody),
         });
         toast('Chiamata registrata');
+        // Voce 600964e2d14e: dopo una chiamata dall'azione rapida «Chiama»
+        // la scheda propone «Detta nota vocale» per quella chiamata — il
+        // pannello Chiama si chiude e la rilettura riapre il dettato, vuoto,
+        // con il cursore dentro. Solo la finestra della chiamata si chiude
+        // (uno «Scrivi» aperto resta dov'è); retainedDrafts è il canale
+        // disegnato per portare le bozze nella pittura dopo la rilettura —
+        // paint lo consuma una volta sola e la digitazione vera vince sopra.
+        // Senza chiamata registrata dal CRM (tel: di ripiego) non c'è nessun
+        // gancio: il dettato resta l'opzione già visibile nella scheda.
+        const open = mount.querySelector('div[data-call="open"]');
+        if (open && open.parentNode) open.parentNode.removeChild(open);
+        retainedDrafts = { ...(retainedDrafts ?? {}), voice: { open: true, text: '' } };
         await renderCard(navCtx.resource, navCtx.id);
+        focusAtEnd(mount.querySelector('[name="voiceNoteText"]'));
       } catch (error) {
         err.textContent = humanReadError(error, { failed: 'Chiamata non registrata. Riprova più tardi.' });
       } finally {
@@ -2361,7 +2678,10 @@ export function createCustomerCardView(deps) {
     // Voce a935af6a6d19: Email also reads the space profile's Gmail link
     // (`GET /api/profile`, served by the pilot). An unreadable profile
     // resolves to null and changes nothing — the channel connections
-    // decide alone, like before.
+    // decide alone, like before. A fresh read per opening, never the kept
+    // one: each opening's own read is its load token, so a second opening
+    // while the first loads supersedes it instead of sharing its answer
+    // (backlog:30f7ce51c87a exception, test 8ce25b0f445f).
     readProfile(client).then((profile) => {
       if (generation !== composerGeneration) return;
       client.request(`/api/connectors?spaceId=${encodeURIComponent(spaceId)}`).then(
@@ -2994,16 +3314,26 @@ export function createCustomerCardView(deps) {
     // survives the window through composerDrafts, like through ✕.
     const missingPhone = channels.find((entry) => (entry.channel === 'whatsapp' || entry.channel === 'sms')
       && entry.recipient === null) ?? null;
+    // backlog:28511aa43cc7: the missing number reads on its own status
+    // line, never merged into the channels line below — one sentence per
+    // line, like the AI row reads them.
+    const offLines = [];
     if (missingPhone !== null) {
-      const line = el('span', undefined, `${missingPhone.label} manca perché il cliente non ha un numero. `);
+      const ownLine = el('p', 'bo-composer-off', `${missingPhone.label} manca perché il cliente non ha un numero. `);
       const add = el('button', 'bo-composer-add-phone', 'Aggiungi un numero');
       add.setAttribute('type', 'button');
       add.setAttribute('data-action', 'composer-add-phone');
       add.addEventListener('click', () => {
-        openNumberWindow(card, navCtx, [], { callAfterSave: false });
+        // backlog:28511aa43cc7: Annulla in the number window brings the
+        // composer back with the typed text — the draft survives through
+        // composerDrafts, like through ✕.
+        openNumberWindow(card, navCtx, [], {
+          callAfterSave: false,
+          onCancel: () => openComposer(card, navCtx, 'email'),
+        });
       });
-      line.appendChild(add);
-      offLine.appendChild(line);
+      ownLine.appendChild(add);
+      offLines.push(ownLine);
     }
     // backlog:bd9ae1482194: the space links none of the channels the
     // composer writes on (no active row, no profile Gmail). Production
@@ -3011,15 +3341,27 @@ export function createCustomerCardView(deps) {
     // collegato» line used to win — with nothing linked at all the one line
     // is the way to Connettori.
     const spaceUnlinked = !channels.some((entry) => entry.linked === true);
-    if (spaceUnlinked) {
-      offLine.appendChild(link('#/connettori', 'Collega un canale per scrivere a questo cliente', 'composer-connectors'));
-    } else if (offLinked.length > 0) {
-      offLine.appendChild(el('span', undefined, `${offLinked.join(', ')}: canale non collegato · `));
-      offLine.appendChild(link('#/connettori', 'Collega in Connettori', 'composer-connectors'));
+    if (missingPhone === null) {
+      if (spaceUnlinked) {
+        offLine.appendChild(link('#/connettori', 'Collega un canale per scrivere a questo cliente', 'composer-connectors'));
+      } else if (offLinked.length > 0) {
+        offLine.appendChild(el('span', undefined, `${offLinked.join(', ')}: canale non collegato · `));
+        offLine.appendChild(link('#/connettori', 'Collega in Connettori', 'composer-connectors'));
+      }
+      if (offLine.firstChild) offLines.push(offLine);
+    } else if (spaceUnlinked || offLinked.length > 0) {
+      const channelsLine = el('p', 'bo-composer-off', '');
+      if (spaceUnlinked) {
+        channelsLine.appendChild(link('#/connettori', 'Collega un canale per scrivere a questo cliente', 'composer-connectors'));
+      } else {
+        channelsLine.appendChild(el('span', undefined, `${offLinked.join(', ')}: canale non collegato · `));
+        channelsLine.appendChild(link('#/connettori', 'Collega in Connettori', 'composer-connectors'));
+      }
+      offLines.push(channelsLine);
     }
     body.appendChild(el('p', 'bo-composer-label bo-composer-reply-on', 'Rispondi su'));
     body.appendChild(list);
-    if (offLine.firstChild) body.appendChild(offLine);
+    for (const statusLine of offLines) body.appendChild(statusLine);
     body.appendChild(fromRow);
     body.appendChild(toRow);
     body.appendChild(subjectHolder);
@@ -3027,7 +3369,7 @@ export function createCustomerCardView(deps) {
     // Collega when it links Connettori — the AI row then names it in words.
     const ai = composerAiRow({
       spaceId, navCtx, text,
-      connectorLink: Boolean(offLine.firstChild),
+      connectorLink: offLines.length > 0,
       channel: () => (selected !== null ? selected.channel : null),
       subject: () => subjectInput,
       restoreSubject: (value) => {
@@ -3263,16 +3605,35 @@ export function createCustomerCardView(deps) {
     offerMenu.setAttribute('role', 'menu');
     const offerMenuHidden = () => String(offerMenu.getAttribute('class') ?? '').split(/\s+/).includes('hidden');
     const syncOfferMenu = () => offer.setAttribute('aria-expanded', offerMenuHidden() ? 'false' : 'true');
-    const closeOfferMenu = () => {
+    // backlog:818092e31a15: opening the menu moves focus to its first
+    // voice; Freccia giù on the button enters that voice, Esc closes and
+    // gives focus back to the button.
+    const focusOfferFirstVoice = () => {
+      const first = offerMenu.querySelector('button');
+      if (typeof first?.focus === 'function') first.focus();
+    };
+    const openOfferMenu = () => {
+      offerMenu.setAttribute('class', 'ui-add-menu ui-conn-addmenu');
+      syncOfferMenu();
+      focusOfferFirstVoice();
+    };
+    const closeOfferMenu = (refocus = false) => {
       offerMenu.setAttribute('class', 'ui-add-menu ui-conn-addmenu hidden');
       syncOfferMenu();
+      if (refocus && typeof offer.focus === 'function') offer.focus();
     };
     offer.addEventListener('click', () => {
-      offerMenu.setAttribute('class', offerMenuHidden() ? 'ui-add-menu ui-conn-addmenu' : 'ui-add-menu ui-conn-addmenu hidden');
-      syncOfferMenu();
+      if (offerMenuHidden()) openOfferMenu();
+      else closeOfferMenu();
     });
-    offer.addEventListener('keydown', (event) => { if (event?.key === 'Escape') closeOfferMenu(); });
-    offerMenu.addEventListener('keydown', (event) => { if (event?.key === 'Escape') closeOfferMenu(); });
+    offer.addEventListener('keydown', (event) => {
+      if (event?.key === 'ArrowDown') {
+        event.preventDefault?.();
+        if (offerMenuHidden()) openOfferMenu();
+        else focusOfferFirstVoice();
+      } else if (event?.key === 'Escape') closeOfferMenu(true);
+    });
+    offerMenu.addEventListener('keydown', (event) => { if (event?.key === 'Escape') closeOfferMenu(true); });
     const offerAiName = typeof card?.name === 'string' && card.name.trim() !== '' ? card.name.trim() : 'questo cliente';
     const offerAi = uiAddOption(doc, {
       kind: 'ai', title: "Crea con l'AI", line: 'Descrivi l\u2019offerta all\u2019assistente',
@@ -3570,14 +3931,42 @@ export function createCustomerCardView(deps) {
       row.appendChild(el('span', undefined, value));
       box.appendChild(row);
     };
+    // backlog:06457e5c9717: an empty field is hidden or invites the add —
+    // never a bare «non disponibile». The edit path below opens the same
+    // Dettagli form, with the cursor in the email field.
+    const contact = profile?.identity?.contact ?? null;
+    const canEdit = editCtx && card?.subject?.resource === 'contact'
+      && contact && typeof contact.id === 'string' && contact.id !== '';
+    // Dan 06/11: Annulla puts this card back as it was — no reload of the
+    // whole scheda (it used to blank for seconds and jump to the top).
+    const restore = () => {
+      while (box.firstChild) box.removeChild(box.firstChild);
+      details(box, card, profile, editCtx, profileError);
+    };
+    const openForm = (focusName) => {
+      // backlog:26afd13657c5: il form aperto non mostra la conferma
+      // del salvataggio di prima — niente riga vecchia sotto i campi.
+      detailsSavedKey = null;
+      renderDetailsForm(box, card, contact, editCtx, restore);
+      // backlog:fe9be5f0af4a: the cursor in the field, at the end.
+      focusAtEnd(box.querySelector(`input[name="${focusName}"]`));
+    };
     fact('Nome', card?.name ?? '—');
     if (shownCompanyName(card)) fact('Azienda', shownCompanyName(card));
-    fact('Email', card?.email ?? 'non disponibile');
-    // Voce 1a066ddfe42a: plain Italian empty states; the English card reasons
-    // stay in the API response, never on screen.
-    fact('Telefono', card?.phone?.available === true && card.phone.value
-      ? String(card.phone.value)
-      : 'Nessun telefono collegato');
+    if (typeof card?.email === 'string' && card.email.trim() !== '') {
+      fact('Email', card.email);
+    } else if (canEdit) {
+      const row = el('p', 'bo-scheda-fact');
+      row.appendChild(el('span', 'bo-scheda-fact-label', 'Email'));
+      const add = el('button', 'bo-campo-value is-empty', 'Aggiungi');
+      add.setAttribute('type', 'button');
+      add.setAttribute('aria-label', 'Aggiungi Email');
+      add.addEventListener('click', () => openForm('email'));
+      row.appendChild(add);
+      box.appendChild(row);
+    }
+    const phone = card?.phone?.available === true && card.phone.value ? String(card.phone.value) : '';
+    if (phone.trim() !== '') fact('Telefono', phone);
     fact('Stato', statusLabel(card?.status?.value));
     // Voce 1a066ddfe42a, P2 di review: «nessuna attività» è definitivo solo a
     // prove complete (le tre sezioni leggibili con conteggio esatto a zero),
@@ -3603,7 +3992,6 @@ export function createCustomerCardView(deps) {
     }
     // Voce 714433c2: Modifica opens the in-place form below. Company
     // records have no update path yet, so a company scheda shows no button.
-    const contact = profile?.identity?.contact ?? null;
     // backlog:26afd13657c5: la conferma del salvataggio sta nei Dettagli,
     // sopra il bottone — vicina alla card salvata, non solo nel toast.
     if (detailsSavedKey !== null && editCtx
@@ -3612,27 +4000,13 @@ export function createCustomerCardView(deps) {
       saved.setAttribute('role', 'status');
       box.appendChild(saved);
     }
-    if (editCtx && card?.subject?.resource === 'contact'
-      && contact && typeof contact.id === 'string' && contact.id !== '') {
+    if (canEdit) {
       // backlog:4cfa30c164ca: a natural-width button like the other
       // secondary voices — never stretched full-width by the card column.
       const edit = el('button', 'bo-scheda-details-edit', 'Modifica');
       edit.setAttribute('type', 'button');
       edit.setAttribute('data-action', 'edit-details');
-      // Dan 06/11: Annulla puts this card back as it was — no reload of the
-      // whole scheda (it used to blank for seconds and jump to the top).
-      const restore = () => {
-        while (box.firstChild) box.removeChild(box.firstChild);
-        details(box, card, profile, editCtx, profileError);
-      };
-      edit.addEventListener('click', () => {
-        // backlog:26afd13657c5: il form aperto non mostra la conferma
-        // del salvataggio di prima — niente riga vecchia sotto i campi.
-        detailsSavedKey = null;
-        renderDetailsForm(box, card, contact, editCtx, restore);
-        // backlog:fe9be5f0af4a: the cursor in the first field, at the end.
-        focusAtEnd(box.querySelector('input[name="firstName"]'));
-      });
+      edit.addEventListener('click', () => openForm('firstName'));
       box.appendChild(edit);
       if (pendingDrafts && pendingDrafts.details) {
         const typed = pendingDrafts.details;
@@ -3853,6 +4227,15 @@ export function createCustomerCardView(deps) {
     box.setAttribute('data-editing-field', String(def?.key ?? ''));
     const classes = String(box.getAttribute('class') ?? '');
     if (!classes.split(/\s+/).includes('bo-campo-editing')) box.setAttribute('class', `${classes} bo-campo-editing`.trim());
+    // Verifica Mac 20/11 07:29Z: Salva (200) or Annulla must close the
+    // editor. The repaint below re-reads open editors as drafts
+    // (readDrafts, review #835), so the editing marks go first — otherwise
+    // the repaint brings the same editor back and it never closes.
+    const closeEditor = () => {
+      box.removeAttribute('data-editing-field');
+      const now = String(box.getAttribute('class') ?? '').split(/\s+/).filter((name) => name !== '' && name !== 'bo-campo-editing');
+      box.setAttribute('class', now.join(' '));
+    };
     box.appendChild(el('h4', undefined, 'Campi personalizzati'));
     const rows = Array.isArray(ctx.values) ? ctx.values : [];
     const current = rows.find((row) => row?.key === def?.key)?.value ?? null;
@@ -3878,13 +4261,15 @@ export function createCustomerCardView(deps) {
           resource: ctx.resource, id: ctx.id, key: def?.key, value: entry.read(),
         });
         toast('Campo salvato');
+        closeEditor();
         await renderCard(ctx.resource, ctx.id);
       } catch (err) {
-        entry.setError(humanReadError(err, { failed: 'Salvataggio non riuscito. Riprova più tardi.' }));
+        entry.setError(fieldValueRefusalText(err));
         busy = false;
       }
     }));
     cancel.addEventListener('click', async () => {
+      closeEditor();
       await renderCard(ctx.resource, ctx.id);
     });
   }
@@ -4550,23 +4935,22 @@ export function createCustomerCardView(deps) {
       const ordered = orderedRows();
       const visible = ordered.slice(0, timelineShown);
       if (ordered.length === 0) {
-        // Voce 59def6cb805d (C27): the exact empty state of the prototype,
-        // never a technical sentence.
+        // backlog:06457e5c9717: the empty state names no button that may not
+        // exist and no «qui sotto» — the note field is below, but the words
+        // must not point at it.
         if (channelFilter === 'note') {
           list.appendChild(el('p', 'bo-scheda-empty-title', 'Nessuna nota qui'));
-          list.appendChild(el('p', 'bo-muted', 'Scrivi una nota qui sotto: resta nella cronologia del cliente.'));
+          list.appendChild(el('p', 'bo-muted', 'Usa il campo nota per aggiungerne una: resta nella cronologia del cliente.'));
           return;
         }
-        // backlog:82235e46e3e9: the field below writes a note, not a
-        // message: the empty state names the right tool for each.
         if (channelFilter === 'all') {
           if (movesPending) return;
           list.appendChild(el('p', 'bo-scheda-empty-title', 'Ancora nessun contatto'));
-          list.appendChild(el('p', 'bo-muted', 'Scrivigli con «WhatsApp» o «Email», oppure aggiungi una nota qui sotto.'));
+          list.appendChild(el('p', 'bo-muted', 'Le conversazioni e le note del cliente compariranno qui.'));
           return;
         }
         list.appendChild(el('p', 'bo-scheda-empty-title', 'Nessun messaggio su questo canale'));
-        list.appendChild(el('p', 'bo-muted', 'Prova un altro canale, oppure scrivigli con «WhatsApp» o «Email».'));
+        list.appendChild(el('p', 'bo-muted', 'Prova a scegliere un altro canale.'));
         return;
       }
       const todayKey = romeDayKey(Date.now());
@@ -4614,9 +4998,12 @@ export function createCustomerCardView(deps) {
         if (item?.entry === 'offer-created' || item?.entry === 'stage-moved') {
           // backlog:82235e46e3e9: an offer or a stage move in the
           // cronologia — a system line with its own mark, never a bubble.
+          // backlog:acd136b3cd5d: an author the reads cannot name paints
+          // no «da —» tail — the fact stays, the empty author does not
+          // (same rule as the offer page's historyLine).
           const when = timeParts(item?.occurredAt);
           const head = item.entry === 'offer-created' ? 'Offerta creata' : 'Cambio di stato';
-          const by = typeof item.who === 'string' && item.who !== '' ? ` · da ${item.who}` : '';
+          const by = typeof item.who === 'string' && item.who !== '' && item.who !== '—' ? ` · da ${item.who}` : '';
           row.setAttribute('class', 'bo-scheda-entry bo-scheda-entry-event');
           const mark = el('span', 'bo-scheda-chan bo-tile-event', item.entry === 'offer-created' ? '€' : '→');
           mark.setAttribute('aria-hidden', 'true');
@@ -4823,7 +5210,12 @@ export function createCustomerCardView(deps) {
       }
       if (ordered.length > visible.length) {
         const rest = ordered.length - visible.length;
-        const older = el('button', 'bo-scheda-older', `Mostra precedenti · ${Math.min(rest, TIMELINE_PAGE)} di ${rest}`);
+        // backlog:acd136b3cd5d: «20 di 20» reads as if everything were
+        // shown while a page is still hidden — a remainder that fits one
+        // page names no counts, only the action.
+        const older = el('button', 'bo-scheda-older', rest <= TIMELINE_PAGE
+          ? 'Mostra precedenti'
+          : `Mostra precedenti · ${TIMELINE_PAGE} di ${rest}`);
         older.setAttribute('type', 'button');
         older.setAttribute('data-action', 'timeline-older');
         older.addEventListener('click', () => {
@@ -4900,6 +5292,17 @@ export function createCustomerCardView(deps) {
       noteButton.setAttribute('type', 'button');
       noteButton.setAttribute('data-action', 'add-note');
       const noteError = el('small', 'field-error', '');
+      // backlog:06457e5c9717: the count near the limit — it shows while the
+      // last 100 characters are being written (or past it), and the too-long
+      // error clears as soon as the text is valid again.
+      const NOTE_COUNT_WARN_AT = NOTE_MAX - 100;
+      const noteCount = el('small', 'bo-scheda-note-count', '');
+      const paintNoteCount = () => {
+        const length = String(noteInput.value ?? '').trim().length;
+        noteCount.textContent = length >= NOTE_COUNT_WARN_AT ? `${length}/${NOTE_MAX} caratteri` : '';
+        if (length <= NOTE_MAX && noteError.textContent === NOTE_TOO_LONG) noteError.textContent = '';
+      };
+      noteInput.addEventListener('input', paintNoteCount);
       const addNote = () => uiBusy(noteButton, 'Salvo…', async () => {
         // Review #793 (P2): the guard is the view's, not this form's — a
         // repaint while the note is saving (the roster arriving) rebuilds
@@ -4954,19 +5357,23 @@ export function createCustomerCardView(deps) {
       noteForm.appendChild(noteInput);
       noteForm.appendChild(noteButton);
       noteForm.appendChild(noteError);
+      noteForm.appendChild(noteCount);
+      paintNoteCount();
       noteForm.appendChild(el('p', 'bo-muted',
         'Invio aggiunge la nota, Maiusc+Invio va a capo. Non viene inviata a nessuno.'));
       composerSlot.appendChild(noteForm);
       // Voce 5036bc435465: «Detta nota vocale» — after a call from any
       // phone (CRM-logged or tel: fallback) the operator dictates how it
-      // went. The browser transcribes on the device (the `dictate` seam,
-      // so tests dictate without a microphone); where the browser cannot
-      // dictate the same field is typed. «Ordina con l'AI» structures the
-      // text into riassunto, decisioni and prossimi passi through POST
+      // went. The browser's recognition service transcribes (the `dictate`
+      // seam, so tests dictate without a microphone; voce 8f1dbd7a3c5e:
+      // the Web Speech API sends the audio to that service, so the panel
+      // privacy line says so); where the browser cannot dictate the same
+      // field is typed. «Ordina con l'AI» structures the text into
+      // riassunto, decisioni and prossimi passi through POST
       // /api/call-intelligence/voice-note: the three fields stay editable
       // and «Salva in cronologia» writes them through the existing
-      // subject-note write, signed like every note. No audio ever leaves
-      // the device, so retention has nothing to erase; the spend lands
+      // subject-note write, signed like every note. Only the transcript
+      // text is kept, so retention has no audio to erase; the spend lands
       // through the workspace LLM caps. With the AI off the option says so
       // (VOICE_NOTE_UNAVAILABLE / LLM_* codes) and the dictated text can
       // still be saved as-is.
@@ -5026,8 +5433,10 @@ export function createCustomerCardView(deps) {
       const buildVoicePanel = () => {
         const voiceHead = el('div', 'bo-voice-head');
         voiceHead.appendChild(el('p', 'bo-voice-kicker', 'Nota della chiamata'));
+        // Voce 8f1dbd7a3c5e: the Web Speech API lets the browser choose
+        // between local and remote recognition.
         voiceHead.appendChild(el('p', 'bo-muted bo-voice-privacy',
-          'Dopo la chiamata detta com’è andata: la trascrizione resta su questo dispositivo finché non la salvi. L’audio non lascia mai il dispositivo.'));
+          'Il browser trascrive l’audio sul dispositivo oppure può inviarlo a un servizio di trascrizione online.'));
         voicePanel.appendChild(voiceHead);
         const composer = el('div', 'bo-voice-composer');
         const voiceBar = el('div', 'bo-voice-bar');
@@ -5073,8 +5482,12 @@ export function createCustomerCardView(deps) {
           dictateState.textContent = 'Detto… premi Stop quando hai finito.';
           dictateButton.textContent = 'Stop';
           setRecording(true);
+          // Voce 8f1dbd7a3c5e: a refused microphone must read as refused —
+          // the error kind lands here before the end that follows it.
+          let dictateError = null;
           try {
             voiceDictation = startDictate(doc, {
+              onError: (kind) => { dictateError = kind; },
               onText: (chunk) => {
                 const said = typeof chunk === 'string' ? chunk : '';
                 if (said === '') return;
@@ -5085,7 +5498,13 @@ export function createCustomerCardView(deps) {
                 voiceDictation = null;
                 setRecording(false);
                 dictateButton.textContent = 'Detta';
-                if (dictateState.textContent === 'Detto… premi Stop quando hai finito.') {
+                if (dictateError === 'denied') {
+                  dictateState.textContent = 'Il microfono è bloccato: abilitalo per questo sito nelle impostazioni del browser, oppure scrivi qui sotto.';
+                } else if (dictateError === 'unavailable') {
+                  dictateState.textContent = 'Nessun microfono disponibile: scrivi qui sotto.';
+                } else if (dictateError === 'service-blocked') {
+                  dictateState.textContent = 'Il browser ha bloccato il servizio di dettatura: scrivi qui sotto.';
+                } else if (dictateState.textContent === 'Detto… premi Stop quando hai finito.') {
                   dictateState.textContent = 'Dettato fermo: controlla il testo qui sotto.';
                 }
               },
@@ -5470,12 +5889,12 @@ export function createCustomerCardView(deps) {
     // capital — «Qualificazione», «Prova» — never the bare lower-case word.
     const offerStatus = upperFirst(shownOfferState(first, fromQuote, opportunities, pipelines));
     // Name and state read as one line for assistive tech and tests («nome · stato»); on screen the state is the prototype's pill.
+    // backlog:06457e5c9717: the badge always in the same place — the last
+    // thing on the line; an unknown state reads as a dash, never missing.
     const line = el('p', 'bo-scheda-offer');
     line.appendChild(el('span', 'bo-scheda-offer-name', name));
-    if (offerStatus) {
-      line.appendChild(el('span', 'bo-scheda-sep', ' · '));
-      line.appendChild(el('span', 'bo-scheda-offer-state', offerStatus));
-    }
+    line.appendChild(el('span', 'bo-scheda-sep', ' · '));
+    line.appendChild(el('span', 'bo-scheda-offer-state', offerStatus || '—'));
     // backlog:a2ea75f705fd: the offer line opens the offer page
     // (#/offerte/<opportunity id>) — stato, valore, preventivi e storia in
     // one place — for a quote row (its offer) and an offer row alike. Only
@@ -5487,9 +5906,8 @@ export function createCustomerCardView(deps) {
     // backlog:96c7b56001ba: the offer page goes back to this scheda.
     const here = offerCtx && typeof offerCtx.resource === 'string' && typeof offerCtx.id === 'string'
       ? `/cliente/${encodeURIComponent(offerCtx.resource)}/${encodeURIComponent(offerCtx.id)}` : '';
-    const offerHref = offerId !== null
-      ? `#/offerte/${encodeURIComponent(offerId)}${here}`
-      : (quoteOnly !== null ? `#/quotes/${encodeURIComponent(quoteOnly)}` : null);
+    const offerPageHref = offerId !== null ? `#/offerte/${encodeURIComponent(offerId)}${here}` : null;
+    const offerHref = offerPageHref ?? (quoteOnly !== null ? `#/quotes/${encodeURIComponent(quoteOnly)}` : null);
     // Voce 59def6cb805d (C25): the prototype's big amount, read from the
     // server total the profile carries — never summed here. No figure (a
     // recurring quote, a record without a value, an empty draft) shows none.
@@ -5502,16 +5920,41 @@ export function createCustomerCardView(deps) {
     // offer page hero): never two bare figures that read as the same.
     const amountNote = amount === null ? null : el('p', 'bo-scheda-offer-amount-note',
       fromQuote ? (first?.status === 'draft' ? 'preventivo in bozza' : 'preventivo') : 'valore dell’offerta');
+    // backlog:d4270d5efebe: a quote line hid the offer value the Clienti list
+    // shows (the list sums open opportunities, the scheda showed only the
+    // quote total: 1 € vs 15 € on 19/11). Paint the linked opportunity's own
+    // value beside the quote total, with the same «valore dell’offerta»
+    // label the offer row uses — the list's words for the linked row's own
+    // figure. Shown only when it differs AND the linked row is open by the
+    // same rule the list uses (review #1142 P1, isLinkedOfferOpen): a
+    // won/lost/closed linked offer is out of the list total, so the scheda
+    // never paints it beside the quote as if it were the list figure. With
+    // several open offers the list sums them all while this line shows only
+    // the linked one (follow-up, disclosed in the PR).
+    const linkedOffer = fromQuote && typeof first?.opportunityId === 'string' && Array.isArray(opportunities)
+      ? opportunities.find((candidate) => candidate?.id === first.opportunityId) ?? null
+      : null;
+    const linkedDiffers = linkedOffer !== null
+      && (linkedOffer.amountCents !== first?.amountCents || linkedOffer.currency !== first?.currency);
+    const offerAmount = linkedDiffers && isLinkedOfferOpen(linkedOffer, pipelines)
+      && Number.isSafeInteger(linkedOffer?.amountCents) && linkedOffer.amountCents > 0
+      && typeof linkedOffer?.currency === 'string' && linkedOffer.currency !== ''
+      ? el('p', 'bo-scheda-offer-amount', formatAmount(linkedOffer.amountCents, linkedOffer.currency)) : null;
+    const offerAmountNote = offerAmount === null ? null : el('p', 'bo-scheda-offer-amount-note', 'valore dell’offerta');
     if (offerHref === null) {
       box.appendChild(line);
       if (amount) box.appendChild(amount);
       if (amountNote) box.appendChild(amountNote);
+      if (offerAmount) box.appendChild(offerAmount);
+      if (offerAmountNote) box.appendChild(offerAmountNote);
     } else {
       const link = el('a', 'bo-scheda-offer-link');
       link.setAttribute('href', offerHref);
       link.appendChild(line);
       if (amount) link.appendChild(amount);
       if (amountNote) link.appendChild(amountNote);
+      if (offerAmount) link.appendChild(offerAmount);
+      if (offerAmountNote) link.appendChild(offerAmountNote);
       box.appendChild(link);
     }
     // Voce 714433c2: «Cambia stato» — the stato shown above changes from a
@@ -5546,16 +5989,35 @@ export function createCustomerCardView(deps) {
       const syncMenu = () => {
         button.setAttribute('aria-expanded', isClosed() ? 'false' : 'true');
       };
-      const close = () => {
+      // backlog:818092e31a15: opening the menu moves focus to its first
+      // voice; Freccia giù on the button enters that voice, Esc closes
+      // and gives focus back to the button.
+      const focusStageFirstVoice = () => {
+        const first = menu.querySelector('button');
+        if (typeof first?.focus === 'function') first.focus();
+      };
+      const openStageMenu = () => {
+        menu.setAttribute('class', 'bo-scheda-stage-voices');
+        syncMenu();
+        focusStageFirstVoice();
+      };
+      const close = (refocus = false) => {
         if (!isClosed()) menu.setAttribute('class', 'bo-scheda-stage-voices hidden');
         syncMenu();
+        if (refocus && typeof button.focus === 'function') button.focus();
       };
       button.addEventListener('click', () => {
-        menu.setAttribute('class', isClosed() ? 'bo-scheda-stage-voices' : 'bo-scheda-stage-voices hidden');
-        syncMenu();
+        if (isClosed()) openStageMenu();
+        else close();
       });
-      button.addEventListener('keydown', (event) => { if (event?.key === 'Escape') close(); });
-      menu.addEventListener('keydown', (event) => { if (event?.key === 'Escape') close(); });
+      button.addEventListener('keydown', (event) => {
+        if (event?.key === 'ArrowDown') {
+          event.preventDefault?.();
+          if (isClosed()) openStageMenu();
+          else focusStageFirstVoice();
+        } else if (event?.key === 'Escape') close(true);
+      });
+      menu.addEventListener('keydown', (event) => { if (event?.key === 'Escape') close(true); });
       const stageError = el('small', 'field-error', '');
       const stageStatus = el('small', 'bo-muted', '');
       stageStatus.setAttribute('role', 'status');
@@ -5679,11 +6141,62 @@ export function createCustomerCardView(deps) {
     if (fromQuote && first?.status === 'approved' && typeof first?.id === 'string' && first.id !== ''
       && offerCtx && typeof offerCtx.resource === 'string' && typeof offerCtx.id === 'string') {
       const shareWrap = el('div', 'bo-scheda-share');
-      const shareButton = el('button', undefined, 'Invia offerta');
+      // backlog:19adbbb982ef: the same shape and words as the offer page
+      // (#1143) — «Invia offerta» is the main action of the line, the link
+      // reads as a short copyable pill (never the raw URL, never a system
+      // link), and one status line says where the message is. No toast for
+      // the scheda on screen: the line is the one notice.
+      const shareButton = el('button', 'primary small', 'Invia offerta');
       shareButton.setAttribute('type', 'button');
       shareButton.setAttribute('data-action', 'scheda-share-link');
-      const shareLine = el('p', 'bo-muted', '');
+      const sharePill = el('span', 'offer-share-pill');
+      sharePill.setAttribute('hidden', 'hidden');
+      const shareLine = el('p', 'bo-muted offer-share-line', '');
       shareLine.setAttribute('role', 'status');
+      /** @param {string} text @param {boolean} [failed] */
+      const sayShare = (text, failed = false) => {
+        shareLine.setAttribute('class', failed ? 'field-error offer-share-line' : 'bo-muted offer-share-line');
+        shareLine.textContent = text;
+      };
+      // backlog:e5de90ac5daf: a live link minted in another session is not
+      // readable here (the server never resends its bearer): the single
+      // status line reads the same words as the offer page, with «pagina
+      // offerta» linked to the offer page where «Crea un nuovo link» mints
+      // a fresh one. Never a toast — the line is the one notice.
+      const sayShareLiveLink = () => {
+        if (offerPageHref === null) {
+          sayShare('Il link esiste già ma non è visibile qui. Questo preventivo non è associato a un’offerta.', true);
+          return;
+        }
+        shareLine.setAttribute('class', 'field-error offer-share-line');
+        shareLine.textContent = '';
+        const [before, after] = OFFER_SHARE_LIVE_LINK_LOST.split('pagina offerta');
+        const open = el('a', 'offer-share-link-open', 'pagina offerta');
+        open.setAttribute('href', offerPageHref);
+        open.setAttribute('title', 'Apri la pagina offerta');
+        shareLine.appendChild(el('span', undefined, before));
+        shareLine.appendChild(open);
+        shareLine.appendChild(el('span', undefined, after));
+      };
+      /** The pill of the ready link: short label, whole URL only in the href and on the clipboard. @param {string} url */
+      const showPill = (url) => {
+        while (sharePill.firstChild) sharePill.removeChild(sharePill.firstChild);
+        const open = el('a', 'offer-share-link-open', offerShareShortLabel(url));
+        open.setAttribute('href', url);
+        open.setAttribute('data-action', 'offer-share-open');
+        open.setAttribute('title', 'Apri il link dell\u2019offerta');
+        const copy = el('button', 'offer-share-copy', 'Copia link');
+        copy.setAttribute('type', 'button');
+        copy.setAttribute('data-action', 'offer-share-copy-link');
+        copy.addEventListener('click', () => {
+          void copyToClipboard(url).then((copied) => {
+            copy.textContent = copied ? 'Copiato' : 'Copia non riuscita';
+          });
+        });
+        sharePill.appendChild(open);
+        sharePill.appendChild(copy);
+        sharePill.removeAttribute('hidden');
+      };
       const shareSend = () => uiBusy(shareButton, 'Creo il link…', async () => {
         // Review Muse #905 (P1): a slow share-link answer must never land
         // on another customer's composer. The scheda and the space are
@@ -5693,8 +6206,7 @@ export function createCustomerCardView(deps) {
         const pressShown = shownKey;
         const pressSpaceId = activeSpaceId();
         const pressKey = pressSpaceId !== null ? `${pressSpaceId}:${offerCtx.resource}:${offerCtx.id}` : null;
-        shareLine.setAttribute('class', 'bo-muted');
-        shareLine.textContent = 'Creo il link…';
+        sayShare('Creo il link…');
         try {
           const answer = await client.request(
             `/api/modules/quote/records/${encodeURIComponent(first.id)}/actions/share-link`,
@@ -5709,10 +6221,7 @@ export function createCustomerCardView(deps) {
               : (typeof globalThis.location?.origin === 'string' ? globalThis.location.origin : '');
             const url = offerShareUrl(origin, fresh);
             if (url === null) {
-              if (mount.contains(shareLine)) {
-                shareLine.setAttribute('class', 'field-error');
-                shareLine.textContent = 'Link non creato: indirizzo non valido. Riprova più tardi.';
-              }
+              if (mount.contains(shareLine)) sayShare('Link non creato: indirizzo non valido. Riprova più tardi.', true);
               return;
             }
             const share = result.share ?? null;
@@ -5726,50 +6235,72 @@ export function createCustomerCardView(deps) {
           }
           if (staged === null) {
             if (mount.contains(shareLine)) {
-              shareLine.setAttribute('class', 'field-error');
-              shareLine.textContent = result.alreadyExisted === true
-                ? 'Il link esiste già: aprilo dalla pagina offerta.'
-                : 'Link non creato: la risposta è senza link. Riprova più tardi.';
+              if (result.alreadyExisted === true) sayShareLiveLink();
+              else sayShare('Link non creato: la risposta è senza link. Riprova più tardi.', true);
             }
             return;
           }
           const message = offerShareMessage({ offerName: name, url: staged.url, expiresAt: staged.expiresAt }) ?? staged.url;
+          const offerSubject = typeof name === 'string' && name.trim() !== '' ? `Offerta «${name.trim()}»` : '';
           if (pressKey !== null) {
             const draft = composerDrafts.get(pressKey) ?? { text: '', subject: '', aiBefore: null };
-            draft.text = message;
+            // backlog:dffa472d6baa (2): merge, never replace — typed text
+            // stays first and the message lands after it, once.
+            draft.text = mergeHandoffIntoDraft(draft.text, message);
+            if ((draft.subject ?? '') === '' && offerSubject !== '') draft.subject = offerSubject;
             composerDrafts.set(pressKey, draft);
           }
           // The live composer belongs to whoever is on screen now: only
           // the pressed scheda, still shown in the same space, receives it.
+          // That scheda is gone from the screen, so the toast is the only
+          // place left to say where the link waits.
           if (shownKey !== pressShown || activeSpaceId() !== pressSpaceId || !mount.contains(shareLine)) {
             toast('Link pronto per la scheda precedente: riaprila per inviarlo.');
             return;
           }
+          showPill(staged.url);
+          sayShare(`${fresh === null ? 'Link già pronto, da inviare: è lo stesso di prima.' : 'Link pronto, da inviare.'} Messaggio pronto nel composer: premi Invia.`);
+          // backlog:19adbbb982ef: one press, one place to send — the composer
+          // opens with the message (or takes it, when already open).
           const area = mount.querySelector('.bo-scheda-composer-text');
-          if (area) area.value = message;
-          shareLine.setAttribute('class', 'bo-muted');
-          shareLine.textContent = fresh === null ? 'Link già pronto nel composer: è lo stesso di prima.' : 'Link pronto nel composer.';
-          shareLine.appendChild(el('span', 'bo-scheda-sep', ' '));
-          const open = el('a', 'offer-share-link-open', 'Apri il link');
-          open.setAttribute('href', staged.url);
-          shareLine.appendChild(open);
-          toast('Link pronto: aprilo con Scrivi e invialo tu.');
+          if (area) {
+            // backlog:dffa472d6baa (2): the open composer merges too — what
+            // the operator typed stays on screen, the message lands after it.
+            area.value = mergeHandoffIntoDraft(area.value, message);
+            // Review Muse #1157 (P1): the open composer shows the subject too —
+            // the draft keeps what the fields show, so a subject held only in
+            // the draft was wiped by the first keystroke. An empty subject
+            // field takes the offer subject; a typed one stays.
+            const subjectField = mount.querySelector('.bo-scheda-composer-subject');
+            if (subjectField && String(subjectField.value ?? '') === '' && offerSubject !== '') subjectField.value = offerSubject;
+          } else {
+            const shownCard = lastShown !== null && lastShown.key === shownKey ? (lastShown.loaded?.card ?? null) : null;
+            if (composerOpener !== null && shownCard !== null) composerOpener(shownCard, offerCtx);
+          }
         } catch (error) {
-          shareLine.setAttribute('class', 'field-error');
-          shareLine.textContent = humanWriteError(error, { failed: 'Link non creato. Riprova più tardi.' });
+          // backlog:dffa472d6baa (1): the same shown-scheda guard as the
+          // success branch — an error landing after a navigation writes
+          // nothing, not even on the detached line. humanWriteError logs
+          // the cause first (review #1158 P1: the guarded return must not
+          // swallow it), then the failure surfaces globally through the
+          // toast, like the success branch does — never silently.
+          const failure = humanWriteError(error, { failed: 'Link non creato. Riprova più tardi.' });
+          if (shownKey !== pressShown || activeSpaceId() !== pressSpaceId || !mount.contains(shareLine)) {
+            toast(failure, true);
+            return;
+          }
+          sayShare(failure, true);
         }
       });
       shareButton.addEventListener('click', () => { void shareSend(); });
       shareWrap.appendChild(shareButton);
+      shareWrap.appendChild(sharePill);
       shareWrap.appendChild(shareLine);
       shareWrap.__shareOffer = shareSend;
       const known = schedaShareLinks.get(first.id);
       if (known) {
-        shareLine.textContent = 'Link già pronto nel composer.';
-        shareLine.appendChild(el('span', 'bo-scheda-sep', ' '));
-        const open = el('a', 'offer-share-link-open', 'Apri il link');
-        open.setAttribute('href', known.url);
-        shareLine.appendChild(open);
+        showPill(known.url);
+        sayShare('Link già pronto, da inviare: il messaggio è nel composer.');
       }
       box.appendChild(shareWrap);
     }
@@ -5834,15 +6365,19 @@ export function createCustomerCardView(deps) {
         const words = stageMoveLabels(pipelines, move);
         const who = auditActorLabel(entry, [owner, companyName], people);
         const when = italianDateTime(entry?.createdAt) ?? '—';
+        // backlog:acd136b3cd5d: an actor the reads cannot name paints no
+        // «da —» tail — the move stays, the empty author does not (same
+        // rule as the offer page's historyLine).
+        const by = who === '—' || who === '' ? '' : ` · da ${who}`;
         if (words === null) {
           // Review giro 1 (P2): the audit holds a move but no side has a
           // label (pipelines unavailable, unknown keys). Like the detail,
           // the row reads the generic Italian line — never a raw key, and
           // never a false «no moves» message for moves that exist.
           // Backlog 169cd4bc988c: one word for every move, like the offer page.
-          rows.push(`Cambio di stato · da ${who} · ${when}`);
+          rows.push(`Cambio di stato${by} · ${when}`);
         } else {
-          rows.push(`da ${words.from} a ${words.to} · da ${who} · ${when}`);
+          rows.push(`da ${words.from} a ${words.to}${by} · ${when}`);
         }
         if (rows.length >= 5) break;
       }
@@ -6019,13 +6554,28 @@ export function createCustomerCardView(deps) {
    * (the Mac saw two cancellations with no fissato row before them): the
    * cancellation row follows it at the decided instant, newest first. The
    * title still names the slot; only the grouping instant is the event.
+   * backlog:df364d3027e5 — a cancelled booking with no recorded booking
+   * instant reads no fissato row: its row would fall back to the slot, so
+   * a slot still ahead would paint a green «fixed» check for a future that
+   * will not happen. Only the «Appuntamento annullato» row stays. A
+   * cancelled booking fixed at a known instant keeps its row (backlog:
+   * 0d68c387, newest first), and a past slot stays documented either way.
    * @param {any} timeline
    * @param {Map<string, string> | null} serviceNames
    */
   function bookedAppointmentEntries(timeline, serviceNames = null) {
     const items = Array.isArray(timeline?.appointments?.items) ? timeline.appointments.items : [];
+    const nowMs = Date.now();
     return items
-      .filter((item) => ['booked', 'confirmed', 'cancelled'].includes(String(item?.status ?? '')))
+      .filter((item) => {
+        const status = String(item?.status ?? '');
+        if (status === 'booked' || status === 'confirmed') return true;
+        if (status !== 'cancelled') return false;
+        const bookedMs = Date.parse(String(item?.bookedAt ?? ''));
+        if (Number.isFinite(bookedMs)) return true;
+        const startsMs = Date.parse(String(item?.startsAt ?? ''));
+        return Number.isFinite(startsMs) && startsMs < nowMs;
+      })
       .filter((item) => Number.isFinite(Date.parse(String(item?.startsAt ?? ''))))
       .map((item) => {
         const slot = [shortDayParts(item?.startsAt), timeParts(item?.startsAt)].filter(Boolean).join(' ');
@@ -6034,7 +6584,11 @@ export function createCustomerCardView(deps) {
           id: `appointment-booked:${String(item?.id ?? '')}`,
           entry: 'appointment-booked',
           occurredAt: Number.isFinite(bookedMs) ? item.bookedAt : item?.startsAt,
-          title: ['Appuntamento fissato', serviceTitle(item?.serviceKey, serviceNames), slot].filter(Boolean).join(' · '),
+          // backlog:ece111d80305 / 9ff9a9ee1fea: the place rides the timeline
+          // read (#1092), so the row says where too — like the popover.
+          title: ['Appuntamento fissato', serviceTitle(item?.serviceKey, serviceNames), slot,
+            typeof item?.location === 'string' && item.location.trim() !== '' ? item.location.trim() : null]
+            .filter(Boolean).join(' · '),
           reason: null,
         };
       });
@@ -6314,7 +6868,9 @@ export function createCustomerCardView(deps) {
     }
     appointmentBody(box, upcoming[0], serviceNames, customerName);
     if (upcoming.length > 1) {
-      box.appendChild(el('p', 'bo-muted', `+ ${upcoming.length - 1} appuntamenti successivi`));
+      // backlog:f2e52f14: il singolare conta — «+ 1 appuntamenti successivi» è sbagliato.
+      const rest = upcoming.length - 1;
+      box.appendChild(el('p', 'bo-muted', rest === 1 ? '+ 1 appuntamento successivo' : `+ ${rest} appuntamenti successivi`));
     }
   }
 
@@ -6539,10 +7095,17 @@ export function createCustomerCardView(deps) {
     // A partial paint is a courtesy: if it ever throws, the scheda waits for
     // the full answer like before instead of failing the read.
     let partials = firstVisit;
+    // Backlog c61b882bbf2a: the slow-profile watch — the last partial paint,
+    // so the threshold repaint says the same data with the notice added.
+    let lastPartial = null;
+    let lastPending = PART_NAMES_PENDING();
+    let profileSlow = false;
     const partialPaint = (partial, pending) => {
+      lastPartial = partial;
+      lastPending = pending;
       if (!partials || renderToken !== cardRenderToken || pending.size === 0) return;
       try {
-        paintPartial(key, resource, id, partial, pending);
+        paintPartial(key, resource, id, partial, pending, profileSlow);
       } catch (error) {
         // Review Muse #835 (P2): the cause reaches on-call — name, code and
         // the space only, never a value — so a stalled progressive load is
@@ -6565,6 +7128,22 @@ export function createCustomerCardView(deps) {
       if (known !== null) emitTitle(known);
     }
     partialPaint(null, PART_NAMES_PENDING());
+    // Backlog c61b882bbf2a: past the threshold with the profile still in
+    // flight, repaint the same partial with the notice — a newer render or
+    // a landed profile makes this a noop, so the notice never outlives the
+    // wait. Only a first visit shows skeletons, so only it watches. Like
+    // every courtesy paint, a hostile clock never fails the read.
+    if (firstVisit) {
+      try {
+        void profileSlowWait(PROFILE_SLOW_MS).then(() => {
+          if (renderToken !== cardRenderToken || !lastPending.has('profile')) return;
+          profileSlow = true;
+          partialPaint(lastPartial, lastPending);
+        }, () => {});
+      } catch {
+        // No notice: the full answer still lands like before.
+      }
+    }
     try {
       loaded = await load(resource, id, firstVisit ? partialPaint : null);
     } catch (error) {
@@ -6575,13 +7154,29 @@ export function createCustomerCardView(deps) {
     if (loaded.cardError) {
       emitTitle(null);
       const panel = el('div', 'bo-scheda-error');
-      panel.appendChild(el('h3', undefined, 'Scheda non disponibile'));
-      panel.appendChild(el('p', 'bo-muted', humanReadError(loaded.cardError, {
+      // backlog:06457e5c9717: Customer Hub uses NOT_FOUND for the subject and
+      // the missing operation. Only a 404 naming this record (or confirming
+      // its erasure) warrants sending the operator back to Clienti.
+      const error = loaded.cardError;
+      const customerMissing = error.status === 404 && (error.code === 'CUSTOMER_ERASED'
+        || (error.code === 'NOT_FOUND' && error.details?.entity === resource && error.details?.id === id));
+      const message = humanReadError(error, {
         failed: 'La scheda non si è potuta leggere. Riprova più tardi.',
-      })));
-      // backlog:3a9bee845cc4: a rate limit failing the card read also leaves
-      // a way back — the same re-read the failed sections offer.
-      panel.appendChild(schedaRetryButton());
+        notComposed: customerMissing ? 'Questo cliente non esiste più.' : null,
+      });
+      panel.appendChild(el('h3', undefined, customerMissing ? 'Cliente non trovato' : 'Scheda non disponibile'));
+      panel.appendChild(el('p', 'bo-muted', message));
+      if (customerMissing) {
+        const back = el('button', 'bo-scheda-back', '← Torna a Clienti');
+        back.setAttribute('type', 'button');
+        back.setAttribute('data-action', 'back-to-clienti');
+        back.addEventListener('click', () => navigate('#/customer-data'));
+        panel.appendChild(back);
+      } else {
+        // backlog:3a9bee845cc4: a rate limit failing the card read also leaves
+        // a way back — the same re-read the failed sections offer.
+        panel.appendChild(schedaRetryButton());
+      }
       // Review #612 round 3: a failed re-read of the scheda already shown
       // keeps its windows (a half-written Scrivi), filter, pages and scroll;
       // only a first read that fails starts from nothing.
@@ -7185,8 +7780,9 @@ export function createCustomerCardView(deps) {
    * @param {string} key @param {string} resource @param {string} id
    * @param {any} partial what has landed, or null for nothing yet
    * @param {Set<string> | null} pending the reads still in flight, null for all
+   * @param {boolean} [profileSlow] the profile read passed its threshold
    */
-  function paintPartial(key, resource, id, partial, pending) {
+  function paintPartial(key, resource, id, partial, pending, profileSlow = false) {
     const waiting = pending ?? PART_NAMES_PENDING();
     if (partial?.cardError) return;
     if (partial?.card) {
@@ -7200,6 +7796,7 @@ export function createCustomerCardView(deps) {
         reloadEnrichment: enrichmentReloader(key, resource, id),
         pipelines: partial?.pipelines ?? [],
         pending: waiting,
+        profileSlow,
       });
     } finally {
       pendingDrafts = null;
@@ -7290,6 +7887,7 @@ export function createCustomerCardView(deps) {
     fieldDefs, fieldDefsError, fieldValues, fieldValuesError, reloadEnrichment, pipelines,
     services = null,
     pending = null,
+    profileSlow = false,
   }) {
     // backlog:0d68c387: the listino names behind the booked service keys —
     // the booking menu's list, or an empty map (slug words) while it loads.
@@ -7351,15 +7949,39 @@ export function createCustomerCardView(deps) {
       if (shown !== false && box.childNodes.length > 0) col.appendChild(box);
     };
     const skeleton = (col, cls, title) => section(col, cls, skeletonSection, title);
-    if (waits('card', 'profile', 'timeline')) skeleton(left, '', 'Azioni rapide');
+    // Backlog c61b882bbf2a: past the threshold with the profile still in
+    // flight, the profile-gated skeletons would sit mute (live 18/11: oltre
+    // 60 s). One notice speaks for all of them — in Italian, with a retry
+    // that re-reads the scheda — and the other skeletons stay off, so no
+    // mute grey box waits on the profile. Sections gated on other reads
+    // keep their own skeletons: they are not the profile's wait.
+    const slowProfile = profileSlow === true && waits('profile');
+    let slowNoticeShown = false;
+    /** @param {any} col */
+    const profileSlowNotice = (col) => section(col, 'bo-scheda-card-profile-slow', (box) => {
+      box.setAttribute('aria-busy', 'true');
+      box.setAttribute('data-loading', 'true');
+      box.appendChild(el('h4', undefined, 'Profilo'));
+      box.appendChild(el('p', 'bo-muted', 'Il caricamento del profilo sta impiegando più del previsto.'));
+      box.appendChild(schedaRetryButton());
+      return true;
+    });
+    // The first profile-gated skeleton becomes the notice; the rest stay
+    // off while it speaks, and everything repaints from the data the moment
+    // it lands (the settled paint never sets profileSlow).
+    const skeletonOrNotice = (col, cls, title) => {
+      if (!slowProfile) { skeleton(col, cls, title); return; }
+      if (!slowNoticeShown) { slowNoticeShown = true; profileSlowNotice(col); }
+    };
+    if (waits('card', 'profile', 'timeline')) skeletonOrNotice(left, '', 'Azioni rapide');
     else {
       section(left, '', quickActions, card, {
         resource, id, contactCompanyId: profile?.identity?.contact?.companyId ?? null,
       }, { numbers: schedaNumbers(card, profile, timeline) });
     }
-    if (waits('profile', 'timeline')) skeleton(left, '', 'Identità collegate');
+    if (waits('profile', 'timeline')) skeletonOrNotice(left, '', 'Identità collegate');
     else section(left, '', linkedIdentities, profile, timeline, profileError, timelineError);
-    if (waits('card', 'profile')) skeleton(left, '', 'Dettagli');
+    if (waits('card', 'profile')) skeletonOrNotice(left, '', 'Dettagli');
     else section(left, '', details, card, profile, { resource, id }, profileError);
     // Custom fields (backlog:434cc39a): a failed defs/values read hides the
     // section, never the scheda — like enrichment above.
@@ -7394,7 +8016,7 @@ export function createCustomerCardView(deps) {
     // «✦ Riepilogo AI» and «Chiamate» cards — the scheda holds no card the
     // prototype has not got.
     if (waits('calls', 'timeline', 'profile')) {
-      skeleton(right, 'bo-scheda-ai', '✦ Recap');
+      skeletonOrNotice(right, 'bo-scheda-ai', '✦ Recap');
     } else {
       section(right, 'bo-scheda-ai bo-scheda-recap', recapPanel, {
         card, calls, callsError, timeline, timelineError, profile, profileError,
@@ -7440,6 +8062,34 @@ export function createCustomerCardView(deps) {
     grid.appendChild(right);
     panel.appendChild(grid);
     show(panel, key, [left, right]);
+    // backlog:ab7c38cbcca5: «Scrivi a <cliente>» on the offer page — once the
+    // scheda can write (card and channels read), the message waiting for
+    // THIS customer in THIS space opens in the composer, ready for Invia.
+    if (!waits('card', 'profile', 'timeline')) {
+      openHandedMessage(card, { resource, id, contactCompanyId: profile?.identity?.contact?.companyId ?? null }, key);
+    }
+  }
+
+  /**
+   * backlog:ab7c38cbcca5: takes the offer message handed to the customer on
+   * screen (one-shot, keyed by space and customer in the store) into the
+   * composer draft of the same space and customer, then opens the composer.
+   * A draft already typed keeps its text, the message goes after it.
+   * @param {any} card @param {{ resource: string, id: string, contactCompanyId?: string | null }} navCtx @param {string} key
+   */
+  function openHandedMessage(card, navCtx, key) {
+    if (composerHandoff === null || composerOpener === null || key !== shownKey) return;
+    const spaceId = activeSpaceId();
+    if (spaceId === null) return;
+    const handed = composerHandoff.take(navCtx.resource, navCtx.id);
+    if (handed === null) return;
+    const draftKey = `${spaceId}:${navCtx.resource}:${navCtx.id}`;
+    const draft = composerDrafts.get(draftKey) ?? { text: '', subject: '', aiBefore: null };
+    draft.text = mergeHandoffIntoDraft(draft.text, handed.text);
+    // The email subject only fills an empty one: a typed subject stays.
+    if ((draft.subject ?? '') === '' && handed.subject !== '') draft.subject = handed.subject;
+    composerDrafts.set(draftKey, draft);
+    composerOpener(card, navCtx);
   }
 
   /**
