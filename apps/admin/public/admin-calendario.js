@@ -4940,6 +4940,7 @@ export function createCalendarioView(deps) {
     if (names.length === 0) return draft;
     /** @type {Array<any>} */
     const rows = [];
+    let readFailed = false;
     try {
       for (const { query } of names) {
         if (seq !== phraseSeq || readSpace() !== askedSpace) return draft;
@@ -4967,6 +4968,7 @@ export function createCalendarioView(deps) {
       }
     } catch {
       // A failed read never breaks the phrase: fall through to the text rule.
+      readFailed = true;
     }
     if (seq !== phraseSeq || readSpace() !== askedSpace) return draft;
     const exact = (norm) => rows.filter((item) => normalizeCustomerName(item?.name) === norm);
@@ -4979,8 +4981,17 @@ export function createCalendarioView(deps) {
     const dropService = serviceText !== ''
       && ((customerText === '' && serviceHits.length > 0)
         || (normCustomer !== '' && normService === normCustomer));
+    // backlog:3aabaea07bfe (verifier return 03/12) — a failed customer read
+    // cannot tell a customer name from a service: in the service-only shape
+    // a service the catalog does not know is dropped, never painted as the
+    // service. A key the catalog knows stays.
+    const knownService = !(state.services instanceof Map && state.services.size > 0)
+      || (state.services instanceof Map
+      && (state.services.has(serviceText.toLowerCase())
+        || [...state.services.values()].some((name) => normalizeCustomerName(name) === normService)));
+    const dropUnverified = readFailed && customerText === '' && serviceText !== '' && !knownService;
     let fixed = draft;
-    if (dropService) {
+    if (dropService || dropUnverified) {
       fixed = { ...draft };
       delete fixed.serviceKey;
     }
