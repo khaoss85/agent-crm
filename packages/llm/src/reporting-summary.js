@@ -270,7 +270,7 @@ export async function summarizeReportingPeriod({
     });
   } catch (error) {
     const code = error && typeof error === 'object' ? /** @type {any} */ (error)?.code ?? null : null;
-    if (code === 'LLM_SPACE_DISABLED') return Object.freeze({ lines: null, reason: 'ai-disabled' });
+    if (code === 'LLM_SPACE_DISABLED' || code === 'OPERATION_LLM_NOT_COMPOSED') return Object.freeze({ lines: null, reason: 'ai-disabled' });
     if (code === 'LLM_DAILY_CAP_EXCEEDED') return Object.freeze({ lines: null, reason: 'ai-capped' });
     if (code === 'LLM_SECRET_UNAVAILABLE') return Object.freeze({ lines: null, reason: 'ai-secret' });
     return Object.freeze({ lines: null, reason: 'ai-error' });
