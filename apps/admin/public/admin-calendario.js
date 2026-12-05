@@ -1707,27 +1707,39 @@ export function resolveDraftMemberIds(draftMember, named, members) {
 }
 
 /**
- * backlog:d1e4d90e — keep phrase proposals bookable: begun steps are cut, so
- * a «45 minuti con Marco» search never proposes the past. Out-of-hours steps
- * stay, named below the grid by their honest lines (BO-F6-11 fetta 8, owner
- * 29/10) — only the past is unbookable for everyone.
+ * A proposal must finish inside the grid on the same Rome day. The
+ * placement helper alone also accepts a booking that starts inside and
+ * extends past closing, so rendering existing bookings keeps its own rule.
+ * @param {unknown} startsAt @param {unknown} endsAt
+ */
+function proposalWithinGrid(startsAt, endsAt) {
+  if (!slotInGrid(startsAt, endsAt)) return false;
+  const end = romeMinutes(endsAt);
+  return end !== null && end <= GRID_END_MINUTES && romeDayKey(startsAt) === romeDayKey(endsAt);
+}
+
+/**
+ * backlog:d1e4d90e + backlog:0a57d7b520ef — keep phrase proposals bookable:
+ * begun steps are cut, so a «45 minuti con Marco» search never proposes the
+ * past, and steps outside the 09:00–18:00 Rome grid are dropped, so a day
+ * search never proposes 18:00–09:00 (production 18/11: night steps 00:00–
+ * 02:30 filled the proposals). Same rule the booking panel already applies
+ * with slotInGrid; no member-hours store exists, the grid is the rule.
  * @param {unknown} slots @param {number} [nowMs]
  */
 export function filterPhraseProposals(slots, nowMs = Date.now()) {
   if (!Array.isArray(slots)) return [];
   return slots.filter((slot) => {
     const startMs = Date.parse(String(slot?.startsAt ?? ''));
-    return Number.isFinite(startMs) && startMs >= nowMs;
+    return Number.isFinite(startMs) && startMs >= nowMs && proposalWithinGrid(slot?.startsAt, slot?.endsAt);
   });
 }
 
 /**
- * backlog:d1e4d90e — rank phrase proposals so the painted hours win: the
- * night is always free, so the first free steps of the week are night steps
- * and a plain time order fills every proposal with the night. Steps inside
- * the 09:00–18:00 grid come first (in time order), out-of-hours steps after
- * (in time order, for the honest lines below the grid) — never dropped, only
- * ordered, so fetta 8 still names them.
+ * backlog:d1e4d90e + backlog:0a57d7b520ef — rank phrase proposals in time
+ * order, painted hours first: with out-of-grid steps dropped upstream by
+ * filterPhraseProposals this is a plain time order, kept as the shared
+ * ordering step (the booking panel ranks before its own grid cut).
  * @param {unknown} slots
  */
 export function rankPhraseProposals(slots) {
@@ -3896,9 +3908,9 @@ export function createCalendarioView(deps) {
       // One dashed ghost per searched slot on its Rome day, clickable to
       // confirm like the card rows. The dashed `bo-add-button` is the shared
       // shell control for add-an-item blocks, not a new style. Fetta 4 seats
-      // each ghost on its time rows, spanning the day width. Fetta 8: a slot
-      // starting outside 09:00–18:00 never lands on another hour's row — it
-      // joins the honest out-of-hours lines below the grid instead.
+      // each ghost on its time rows, spanning the day width
+      // (backlog:0a57d7b520ef: proposals are cut to the grid upstream, so
+      // every ghost lands on its own rows, never on another hour's).
       for (const slot of ghosts) {
         const placed = gridRowsFor(slot?.startsAt, slot?.endsAt);
         const lane = lanes.get(slot) ?? { lane: 0, lanes: 1 };
@@ -3962,23 +3974,9 @@ export function createCalendarioView(deps) {
       }
     });
     panel.appendChild(grid);
-    // BO-F6-11 fetta 8 (owner 29/10: the grid covers the proposal hours or
-    // says so): proposals starting outside 09:00–18:00 are named here with
-    // their real time instead of landing on another hour's row. Confirming
-    // stays in the «Fissa con una frase» card rows, like every other slot.
-    for (const slot of state.proposals) {
-      if (slotInGrid(slot?.startsAt, slot?.endsAt)) continue;
-      const when = `${[romeWeekdayShort(slot?.startsAt), romeShortDay(slot?.startsAt)].filter(Boolean).join(' ')} ${romeTime(slot?.startsAt) ?? ''}`.trim();
-      // backlog:a16726b5ea76 (review accordo-muse-review #1047 P1): a slot
-      // spanning several rows is never confirmed from the card — the
-      // operator picks the person in the form.
-      panel.appendChild(el(doc, 'p', {
-        className: 'empty',
-        text: slot?.personChoiceRequired === true
-          ? `✦ Proposta ${when}: è fuori dall'orario mostrato (09:00–18:00), la confermi dal modulo «Nuovo appuntamento» dopo aver scelto la persona.`
-          : `✦ Proposta ${when}: è fuori dall'orario mostrato (09:00–18:00), la confermi dalla card «Fissa con una frase».`,
-      }));
-    }
+    // backlog:0a57d7b520ef — proposals are already cut to the 09:00–18:00
+    // grid upstream (filterPhraseProposals), so every proposal paints its
+    // own ghost rows above: nothing is ever named below the grid.
     return panel;
   }
 
@@ -5052,6 +5050,11 @@ export function createCalendarioView(deps) {
     // The space that asks it (review #664): a queued id is never read back
     // under another space.
     const askedSpace = readSpace();
+    // backlog:0a57d7b520ef (review accordo-muse-review Bondarenko#1164 P1): a timed
+    // draft outside 09:00–18:00 that is free must not silently become day-time
+    // alternatives — it proposes zero slots with a dedicated note and leaves
+    // the form hours empty. Set inside the search below, read by the prefill.
+    let timedOutOfGridFree = false;
     // backlog:3aabaea07bfe — restores what the form held before this phrase
     // when its draft is refused or fails; assigned before the customer
     // resolves, so the catch below can use it too.
@@ -5183,12 +5186,9 @@ export function createCalendarioView(deps) {
       if (needsPersonChoice) for (const slot of kept) slot.personChoiceRequired = true;
       // One row and one ghost per slot, like the week grid caps its own
       // columns: the first 24 carry the search, never an invented rest. Only
-      // future steps are proposed — cut against the view clock so tests pin
-      // it (backlog:d1e4d90e). Out-of-hours steps stay for the honest lines
-      // below the grid (fetta 8), never dropped.
-      // backlog:d1e4d90e — the night is always free, so rank the painted
-      // hours first: day steps fill the proposals, night steps stay behind
-      // for the honest lines, never dropped (fetta 8).
+      // future in-grid steps are proposed — cut against the view clock and
+      // the 09:00–18:00 grid so tests pin it (backlog:d1e4d90e,
+      // backlog:0a57d7b520ef): no 18:00–09:00 step is ever proposed.
       // Review #646 P2: the held-booking guard reads the SEARCHED person's
       // week. When the painted week does not hold every searched identity
       // (nobody named, the filter shows marco and the phrase names sara, a
@@ -5217,12 +5217,24 @@ export function createCalendarioView(deps) {
       // passate» for a begun hour, «già occupato» only when the server
       // answered the step held or a booking overlaps it (review #735).
       const timedAt = typeof draft.startsAt === 'string' && !draftDayOnly(draft) ? Date.parse(draft.startsAt) : NaN;
-      const exact = Number.isFinite(timedAt)
-        ? ranked.find((slot) => Date.parse(String(slot?.startsAt ?? '')) === timedAt) ?? null
+      // backlog:0a57d7b520ef (#1164): match the server step before clipping
+      // to the grid. A shorter appointment can end by closing even when the
+      // server's search step extends past it.
+      const stepOf = Number.isFinite(timedAt) && timedAt >= nowMs
+        ? onDay.find((slot) => Date.parse(String(slot?.startsAt ?? '')) === timedAt) ?? null
         : null;
-      // The exact step books the draft's own end (a stated 20 minutes inside
-      // a free 30-minute step stays 20, never the search size).
-      const proposals = exact ? [{ ...exact, endsAt: draft.endsAt ?? exact.endsAt }] : ranked;
+      const timedProposal = stepOf ? { ...stepOf, endsAt: draft.endsAt ?? stepOf.endsAt } : null;
+      const freeTimedProposal = stepOf && timedProposal
+        && Date.parse(timedProposal.endsAt) <= Date.parse(stepOf.endsAt)
+        && dropHeldOverlaps([timedProposal], heldWeek, searchIds).length > 0
+        ? timedProposal
+        : null;
+      const exact = freeTimedProposal && proposalWithinGrid(freeTimedProposal.startsAt, freeTimedProposal.endsAt)
+        ? freeTimedProposal : null;
+      // Keep the dedicated note and empty form hours for a free appointment
+      // whose requested interval itself falls outside the grid (#1164 P1).
+      timedOutOfGridFree = freeTimedProposal !== null && exact === null;
+      const proposals = timedOutOfGridFree ? [] : (exact ? [exact] : ranked);
       state.proposals = proposals.slice(0, 24);
       // backlog:a16726b5ea76 (review accordo-muse-review #1047 P1): with
       // several rows the recognition stands (the draft and its free steps),
@@ -5232,16 +5244,16 @@ export function createCalendarioView(deps) {
         ? 'Bozza pronta: con questo nome ci sono più persone, scegli nel modulo «Nuovo appuntamento» e conferma da lì.'
         : 'Bozza pronta: controlla i campi nel modulo e conferma.';
       let takenNote = '';
-      if (Number.isFinite(timedAt) && !exact) {
-        const stepOf = onDay.find((slot) => Date.parse(String(slot?.startsAt ?? '')) === timedAt) ?? null;
-        const draftStep = { startsAt: draft.startsAt, endsAt: draft.endsAt ?? stepOf?.endsAt };
+      if (timedOutOfGridFree) {
+        takenNote = `Le ${romeTime(draft.startsAt) ?? ''} sono fuori dall'orario mostrato (09:00–18:00)`;
+      } else if (Number.isFinite(timedAt) && !exact) {
         if (timedAt < nowMs) takenNote = `Le ${romeTime(draft.startsAt) ?? ''} sono già passate`;
-        else if (stepOf === null || dropHeldOverlaps([draftStep], heldWeek, searchIds).length === 0) {
+        else {
           takenNote = `Alle ${romeTime(draft.startsAt) ?? ''} ${memberLabelFor(member, parseMemberFilter(state.memberFilter), state.members)} è già occupato`;
         }
       }
       state.aiNote = proposals.length === 0
-        ? (dayKey ? 'Nessuno slot libero quel giorno, prova con un altro giorno.' : 'Nessuno slot libero questa settimana, prova con altri giorni.')
+        ? (timedOutOfGridFree ? takenNote : (dayKey ? 'Nessuno slot libero quel giorno, prova con un altro giorno.' : 'Nessuno slot libero questa settimana, prova con altri giorni.'))
         : (takenNote !== '' ? `${takenNote}: ecco gli orari liberi dopo.` : '');
     } catch (error) {
       const record = error !== null && typeof error === 'object' ? error : {};
@@ -5302,6 +5314,18 @@ export function createCalendarioView(deps) {
         return rest;
       };
       let fill = fillFor(state.draft);
+      // backlog:0a57d7b520ef (review accordo-muse-review Bondarenko#1164 P1): a free
+      // timed hour outside 09:00–18:00 proposes zero slots — the form keeps the
+      // drafted day but never the out-of-grid hours, so Conferma cannot book
+      // 19:00 from the manual form.
+      if (timedOutOfGridFree) {
+        const key = draftDayKey(state.draft);
+        const hoursOff = { ...fill };
+        delete hoursOff.startsAt;
+        delete hoursOff.endsAt;
+        if (key) hoursOff.day = key;
+        fill = hoursOff;
+      }
       // backlog:134f3ed7 — a day-only draft left Inizio/Fine empty («--:--»):
       // every opening proposes a time, so the first free step of the drafted
       // day rides into the form — a real free slot, never an invented
