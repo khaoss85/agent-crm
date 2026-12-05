@@ -604,7 +604,7 @@ import { createPersonalizzazioneView } from './admin-personalizzazione.js';
 import { createSkillDetailView } from './admin-skill-detail.js';
 import { createUiCatalogView } from './admin-ui-catalog.js';
 import { createToastController } from './admin-ui.js';
-import { createSpaziAccessiView, masterEnabled } from './admin-spazi-accessi.js';
+import { createSpaziAccessiView, spaceAiOff } from './admin-spazi-accessi.js';
 import { createProfiloView } from './admin-profilo.js';
 import { createSpineView } from './admin-spine.js';
 import { SPACE_WAKING_TEXT, WAKING_TEXT, apiFailure, humanizeLabel, isStaleRead, parseModuleRoute, readWhileWaking, shellNavInput, tagRequestFailure, withWakeRetry } from './admin-core.js';
@@ -1333,8 +1333,7 @@ async function refreshSpaceAi() {
       `/api/space-permissions/effective?spaceId=${encodeURIComponent(spaceId)}`,
     );
     if (mine !== spaceAiSeq) return;
-    const rows = Array.isArray(answer?.overrides) ? answer.overrides : [];
-    shellView.update({ aiSpaceOff: !masterEnabled(spaceId, rows) });
+    shellView.update({ aiSpaceOff: spaceAiOff(spaceId, answer) });
   } catch (error) {
     // Unknown keeps the last words; the Spazi e accessi panel says its own.
     if (mine !== spaceAiSeq) return;

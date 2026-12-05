@@ -364,6 +364,22 @@ export function masterEnabled(spaceId, overrideRows = []) {
 }
 
 /**
+ * Backlog 3136d15da7bd: is the space AI off for the top bar? The stored
+ * master switch off, OR the owner ceiling off (`aiEnabled === false` or
+ * `aiGate.enabled === false`, e.g. CEILING_OFF) — the ceiling wins over an
+ * override that is on. A missing gate or flag changes nothing.
+ * @param {string} spaceId
+ * @param {{overrides?: unknown, aiEnabled?: unknown, aiGate?: {enabled?: unknown}|null}|null|undefined} answer
+ * @returns {boolean}
+ */
+export function spaceAiOff(spaceId, answer) {
+  const rows = Array.isArray(answer?.overrides) ? answer.overrides : [];
+  if (answer?.aiEnabled === false) return true;
+  if (answer?.aiGate && typeof answer.aiGate === 'object' && answer.aiGate.enabled === false) return true;
+  return !masterEnabled(spaceId, rows);
+}
+
+/**
  * The master verdict: the stored switch corrected by the gate
  * (backlog:b139d83617f3). The owner ceiling locks whatever the stored
  * switch says — with the gate off and code `LLM_SPACE_DISABLED` the
