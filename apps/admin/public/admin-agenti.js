@@ -123,6 +123,61 @@ export const ASSIGNMENT_NO_ENGINE_LABEL = 'In attesa del motore';
 /** A capped agent needs the cost of one run on every incarico (package rule requireCostEstimate). */
 export const AGENT_COST_NEEDED_NOTE = 'Questo agente ha un tetto di spesa: scrivi quanto costa più o meno un giro, in euro.';
 
+/** backlog:a391aa36c661: «Apri Agenti →» from the bar hands the typed phrase (and cost) to the agent's card. */
+const pendingPrefill = new Map();
+
+/** @param {string} agentSourceKey @param {{ text: string, cost?: string }} fill */
+export function setAgentPrefill(agentSourceKey, fill) {
+  if (typeof agentSourceKey === 'string' && agentSourceKey !== '') pendingPrefill.set(agentSourceKey, fill);
+}
+
+/** One-shot: the card reads it once, then it is gone. @param {string} agentSourceKey */
+export function takeAgentPrefill(agentSourceKey) {
+  const fill = pendingPrefill.get(agentSourceKey) ?? null;
+  pendingPrefill.delete(agentSourceKey);
+  return fill;
+}
+
+/**
+ * The cost of one run the operator wrote in the phrase («costa 2 euro», «€1,50»), in cents, or null.
+ * @param {unknown} phrase
+ */
+export function costFromPhrase(phrase) {
+  if (typeof phrase !== 'string') return null;
+  const match = /(?:€\s*(\d+(?:[.,]\d{1,2})?))|(?:(\d+(?:[.,]\d{1,2})?)\s*(?:€|euro\b))/i.exec(phrase);
+  if (!match) return null;
+  const cents = parseEuroToCents(match[1] ?? match[2]);
+  return cents !== null && cents > 0 ? cents : null;
+}
+
+/**
+ * Estimated cost of one run for a capped agent: what the phrase says, else
+ * a tenth of the cap (at least one cent). The operator confirms or edits it.
+ * @param {unknown} phrase @param {unknown} capCents
+ */
+export function estimateRunCents(phrase, capCents) {
+  const written = costFromPhrase(phrase);
+  if (written !== null) return written;
+  const cap = Number.isInteger(capCents) && /** @type {number} */ (capCents) > 0 ? /** @type {number} */ (capCents) : 100;
+  return Math.max(1, Math.round(cap / 10));
+}
+
+/**
+ * Whether an engine runs this agent in the space: true/false from the
+ * catalogue read, null when it cannot be read (never a guess).
+ * @param {{ request: (path: string, options?: any) => Promise<any> }} client
+ * @param {string} spaceId @param {string} agentSourceKey
+ */
+export async function agentHasEngine(client, spaceId, agentSourceKey) {
+  try {
+    const answer = await client.request(`/api/agents/catalog?spaceId=${encodeURIComponent(spaceId)}`);
+    if (!Array.isArray(answer?.agents)) return null;
+    return answer.agents.some((entry) => entry?.agentSourceKey === agentSourceKey);
+  } catch {
+    return null;
+  }
+}
+
 /** The ⌘K bar cannot ask for the cost of a run: a capped agent is instructed from its card. */
 export const AGENT_CAP_USE_CARD_NOTE = 'Questo agente ha un tetto di spesa: dagli l’incarico dalla sua scheda in Agenti, dove scrivi anche quanto costa un giro.';
 
@@ -1026,7 +1081,13 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
 
   function draftOf(key) {
     if (!state.drafts.has(key)) state.drafts.set(key, { text: '', cost: '', busy: false, error: '', unclear: null, done: '', attempt: null });
-    return /** @type {any} */ (state.drafts.get(key));
+    const draft = /** @type {any} */ (state.drafts.get(key));
+    const fill = takeAgentPrefill(key);
+    if (fill !== null) {
+      draft.text = fill.text;
+      if (typeof fill.cost === 'string') draft.cost = fill.cost;
+    }
+    return draft;
   }
 
   /** Paint a finished read into state; both the live reload and the cache use it. @param {any} data */
