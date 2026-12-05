@@ -25,6 +25,7 @@ import {
   saveFieldValue,
 } from './admin-custom-fields.js';
 import { readBookingServices } from './admin-calendario.js';
+import { statoTooltip } from './admin-clienti.js';
 
 /**
  * **The customer scheda (BO-F1-06): one customer, three columns.**
@@ -1938,7 +1939,9 @@ export function createCustomerCardView(deps) {
     titles.appendChild(el('h1', 'bo-scheda-name', card?.name ?? 'Scheda cliente'));
     const meta = el('div', 'bo-scheda-meta');
     const badge = el('span', 'bo-scheda-badge', statusLabel(card?.status?.value));
-    const badgeReason = statusMicrocopy(card, profile);
+    // 714433c2af86: a Contatto with modules not composed has no microcopy;
+    // fall back to the same plain-Italian reason the list shows.
+    const badgeReason = statusMicrocopy(card, profile) ?? statoTooltip(card?.status?.value);
     if (badgeReason !== null) badge.setAttribute('title', badgeReason);
     meta.appendChild(badge);
     // C3, as the prototype reads it: `<città> · via <canale> · la segue
