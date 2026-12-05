@@ -4985,9 +4985,10 @@ export function createCalendarioView(deps) {
     // cannot tell a customer name from a service: in the service-only shape
     // a service the catalog does not know is dropped, never painted as the
     // service. A key the catalog knows stays.
-    const knownService = state.services instanceof Map
+    const knownService = !(state.services instanceof Map && state.services.size > 0)
+      || (state.services instanceof Map
       && (state.services.has(serviceText.toLowerCase())
-        || [...state.services.values()].some((name) => normalizeCustomerName(name) === normService));
+        || [...state.services.values()].some((name) => normalizeCustomerName(name) === normService)));
     const dropUnverified = readFailed && customerText === '' && serviceText !== '' && !knownService;
     let fixed = draft;
     if (dropService || dropUnverified) {
