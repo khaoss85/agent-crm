@@ -25,6 +25,7 @@ import { isTodayInRome, romeDayKey, romeLongDay, romeShortDay, romeTime } from '
 import { bindAdminMutations } from './admin-submission.js';
 import { takePendingCalendarEvent, takePendingCustomerPick } from './admin-prefill.js';
 import { ACTIVE_SPACE_KEY } from './admin-shell.js';
+import { readCachedProfile } from './admin-profilo.js';
 import { buildTeamRows, duplicateTeamHints, isTechnicalMemberText, nameFromProfile, subjectText, teamPeople } from './admin-labels.js';
 import { accessLabel } from './admin-spazi-accessi.js';
 import { uiAddOption, uiButton, uiChannelChip, uiIcon, uiMarkBusy, uiSearchField, uiSecondaryButton, uiSelect, uiSkeleton } from './admin-ui.js';
@@ -635,14 +636,28 @@ export function romeMinutes(value) {
 export function gridRowsFor(startsAt, endsAt) {
   const startMin = romeMinutes(startsAt);
   const endMin = romeMinutes(endsAt);
-  if (startMin === null || endMin === null || endMin <= startMin) {
-    return { row: 1, span: 1 };
-  }
+  if (startMin === null || endMin === null || endMin <= startMin) return { row: 1, span: 1 };
+  return gridRowsForMinutes(startMin, endMin);
+}
+
+/** Grid bounds shared by stored events and the editable slot pick. @param {number} startMin @param {number} endMin */
+function gridRowsForMinutes(startMin, endMin) {
   const clampedStart = Math.min(Math.max(startMin, GRID_START_MINUTES), GRID_END_MINUTES);
   const clampedEnd = Math.min(Math.max(endMin, GRID_START_MINUTES + GRID_ROW_MINUTES), GRID_END_MINUTES);
   const row = Math.min(Math.floor((clampedStart - GRID_START_MINUTES) / GRID_ROW_MINUTES), GRID_ROWS - 1) + 1;
   const span = Math.max(1, Math.ceil((Math.max(clampedEnd, clampedStart + 1) - (GRID_START_MINUTES + (row - 1) * GRID_ROW_MINUTES)) / GRID_ROW_MINUTES));
   return { row, span: Math.min(span, GRID_ROWS - row + 1) };
+}
+
+/** @param {number} start @param {number} end */
+function slotPickStyle(start, end) {
+  const { row, span } = gridRowsForMinutes(start, end);
+  return `grid-row: ${row} / span ${span}; grid-column: 1 / -1`;
+}
+
+/** @param {number} start @param {number} end */
+function slotPickOverlapsGrid(start, end) {
+  return start < GRID_END_MINUTES && end > GRID_START_MINUTES;
 }
 
 /**
@@ -769,6 +784,29 @@ export function draftDayOnly(draft) {
   // backlog:65ed7430 — the server names a stated day without a time as
   // `day` with no startsAt: still a day, not a time.
   return typeof draft?.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(draft.day);
+}
+
+/**
+ * backlog:3aabaea07bfe — loose customer-name comparison for the phrase
+ * draft: case, hyphens, underscores and repeated spaces never tell two
+ * names apart, so a serviceKey reading «prova-verifica-40-noteinvio» is
+ * the customer «Prova verifica 40 NoteInvio». Pure, shared with the tests.
+ * @param {unknown} value
+ */
+export function normalizeCustomerName(value) {
+  return String(value ?? '').toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * backlog:3aabaea07bfe — the customer the phrase books for, as stated in
+ * the draft (the name after «per»): trimmed text, else ''. A slug-shaped
+ * serviceKey is not a statement — the resolver checks that one against the
+ * customer list on its own. Pure, shared with the tests.
+ * @param {any} draft
+ */
+export function draftCustomerText(draft) {
+  const text = typeof draft?.customer === 'string' ? draft.customer.trim() : '';
+  return text;
 }
 
 /**
@@ -1000,17 +1038,47 @@ export function calendarRefusalText(error) {
   if (code === 'LLM_DAILY_CAP_EXCEEDED') {
     return 'Hai raggiunto il tetto di spesa AI di oggi: puoi compilare l’appuntamento a mano, o riprovare domani.';
   }
+  // backlog:afa97ffe5a4d (production 18/11: 502 LLM_PROVIDER_FAILED, even
+  // after the retry) — the assistant is not answering: say so in Italian
+  // and offer the manual form (aiBlockOf 'down' paints «Compila a mano»
+  // beside this sentence).
+  if (isProviderFailure(error)) {
+    return 'L’assistente non risponde: riprova tra poco, oppure compila l’appuntamento a mano.';
+  }
   // backlog:3d0fbe7dc8d1 — a refused move keeps its sentence beside the
   // event: the slot is held, the reminder would strand, or the booking is
   // closed and moves nowhere. The event stays where it was.
   if (code === 'APPOINTMENTS_OVERLAP') {
     return 'Quella fascia è già occupata per questa persona: scegli un orario libero, l’appuntamento è rimasto dov’era.';
   }
+  // backlog:5ddc73c3ba6e (live 18/11: una Conferma su uno slot davvero
+  // occupato rispose 409 con «Riprova più tardi») — un conflitto vero dice
+  // in italiano cosa occupa lo slot: la stessa frase del server pilota
+  // (accordo-arvo-pilot src/shared/bo-appointments.js), mai il generico.
+  if (code === 'APPOINTMENTS_LOG_CONFLICT') {
+    return 'Esiste già una prenotazione con questi riferimenti ma con dati diversi: ricarica il calendario e controlla i dati.';
+  }
+  // backlog:0f2ae629e09b — la serie non si conferma con il calendario
+  // collegato (la spinta coprirebbe solo la testa): niente è stato scritto.
+  if (code === 'APPOINTMENTS_SERIES_CALENDAR_PENDING') {
+    return 'Con Google Calendar collegato le ricorrenze arrivano presto: conferma un appuntamento alla volta, senza ripetizione.';
+  }
   if (code === 'APPOINTMENTS_REMINDER_AFTER_SLOT') {
     return 'Il promemoria scatterebbe dopo il nuovo orario: sposta più avanti nel tempo, l’appuntamento è rimasto dov’era.';
   }
   if (code === 'APPOINTMENTS_INVALID_STATE') {
     return 'Questo appuntamento è chiuso (finito, mancato o annullato) e non si può più spostare.';
+  }
+  // backlog:573a1e85942f — a Google-linked series moves as one event: only
+  // «tutti» is accepted, so the grid never diverges from Google.
+  if (code === 'APPOINTMENTS_SERIES_GOOGLE_MOVE_UNSUPPORTED') {
+    return 'Per cambiare i giorni o la regola della serie, modifica la ricorrenza su Google Calendar. La serie è rimasta com’era.';
+  }
+  if (code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE') {
+    return 'Controlla il collegamento a Google Calendar. La serie è rimasta com’era.';
+  }
+  if (code === 'APPOINTMENTS_SERIES_SCOPE_NOT_SYNCED') {
+    return 'Questa serie è collegata a Google Calendar: da qui si sposta solo «tutti» insieme, così Google resta uguale alla griglia. Scegli «Tutti», oppure sposta l’evento su Google.';
   }
   return null;
 }
@@ -1044,6 +1112,13 @@ export function cancelRefusalText(error) {
   if (code === 'VALIDATION_ERROR' || error?.status === 400) {
     return 'Il motivo è troppo lungo o contiene caratteri non validi: accorcialo e riprova.';
   }
+  // backlog:573a1e85942f — the cancel twin of the move sentence above.
+  if (code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE') {
+    return 'Controlla il collegamento a Google Calendar. La serie è rimasta com’era.';
+  }
+  if (code === 'APPOINTMENTS_SERIES_SCOPE_NOT_SYNCED') {
+    return 'Questa serie è collegata a Google Calendar: da qui si annulla solo «tutti» insieme, così Google resta uguale alla griglia. Scegli «Tutti», oppure annulla l’evento su Google.';
+  }
   return null;
 }
 
@@ -1056,6 +1131,31 @@ export function cancelRefusalText(error) {
 export function cancelReasonFrom(typed) {
   const text = String(typed ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim();
   return text === '' ? 'Annullato dal calendario' : text.slice(0, 300);
+}
+
+/**
+ * backlog:573a1e85942f — the scope question for one series occurrence:
+ * «Solo questo», «Questo e i successivi», «Tutti». Only series rows paint
+ * it; a single row keeps its wire with no scope at all.
+ */
+const SERIES_SCOPE_OPTIONS = Object.freeze([
+  { value: 'single', label: 'Solo questo' },
+  { value: 'following', label: 'Questo e i successivi' },
+  { value: 'all', label: 'Tutti' },
+]);
+
+function seriesScopeField(doc, name, current, onPick) {
+  const wrap = el(doc, 'fieldset', { className: 'cal-move-field', attrs: { 'data-role': 'series-scope' } });
+  wrap.appendChild(el(doc, 'legend', { text: 'Quale appuntamento della serie?' }));
+  for (const option of SERIES_SCOPE_OPTIONS) {
+    const label = el(doc, 'label', { className: 'cal-scope-option', text: option.label });
+    const input = el(doc, 'input', { attrs: { name, type: 'radio', value: option.value } });
+    input.checked = option.value === current;
+    input.addEventListener('change', () => { onPick(option.value); });
+    label.appendChild(input);
+    wrap.appendChild(label);
+  }
+  return wrap;
 }
 
 /**
@@ -1234,13 +1334,19 @@ function splitCustomerNeedle(query) {
     .filter((word) => !channelWords.has(word) && !CUSTOMER_QUERY_GLUE_WORDS.has(word));
   const textWords = words.filter((word) => !/^[0-9]+$/.test(word));
   const numericWords = words.filter((word) => /^[0-9]+$/.test(word));
+  const digits = numericWords.join('');
+  // backlog:f6b9d189 (owner 20/11 «40»): below the phone floor (mirrored
+  // from the server `PHONE_SEARCH_MIN_DIGITS`) digits are words, not a
+  // number — they read the shown fields like text, never the held phone.
+  const shortDigitWords = textWords.length === 0 && digits !== '' && digits.length < 3 ? numericWords : [];
   return {
-    textWords,
+    textWords: [...textWords, ...shortDigitWords],
     // Digit words of a mixed needle also blame the shown fields (the same
-    // rule the server `searchMatchFields` applies); a pure-digit needle
-    // still names ONLY the held phone below, never the shown fields.
+    // rule the server `searchMatchFields` applies); a pure-digit needle at
+    // or above the floor still names ONLY the held phone below, never the
+    // shown fields.
     digitWords: textWords.length > 0 ? numericWords : [],
-    digits: numericWords.join(''),
+    digits,
   };
 }
 
@@ -1354,11 +1460,13 @@ function customerAnchoredEmail(item, textWords, digitWords) {
 /**
  * backlog:f6b9d189 — the phone motive anchored on the searched digits: the
  * tail when it holds the digits («tel. …4567», the homonym shape), else a
- * four-digit window starting at the match («tel. …3331…»). Same partial
- * class as the homonym tails, never the whole number. Null below the digit
- * floor or when the held phone cannot show the digits (fewer than four
- * digits have no showable tail) — the row then has no visible phone
- * correspondence.
+ * window holding the whole matched run plus its neighbours
+ * («tel. 3933312…» for «333», «tel. …00000188…» for «000 001»), so phones
+ * sharing a run still read apart. Same partial class as the homonym tails,
+ * never the whole number (a window covering it falls back to the tail).
+ * Null below the digit floor or when the held phone cannot show the digits
+ * (fewer than four digits have no showable tail) — the row then has no
+ * visible phone correspondence.
  * @param {any} item one `/api/customer-data/customers` item
  * @param {string} digits the joined digit words of the query
  */
@@ -1369,7 +1477,11 @@ function customerAnchoredPhone(item, digits) {
   const tail = held.slice(-4);
   if (tail.includes(digits)) return `tel. …${tail}`;
   const at = held.indexOf(digits);
-  return `tel. …${held.slice(at, at + 4)}…`;
+  const start = Math.max(0, at - 2);
+  const end = Math.min(held.length, at + Math.max(digits.length, 4) + 2);
+  if (start === 0 && end === held.length) return `tel. …${tail}`;
+  const cut = `${start > 0 ? '…' : ''}${held.slice(start, end)}${end < held.length ? '…' : ''}`;
+  return `tel. ${cut}`;
 }
 
 /**
@@ -1491,22 +1603,41 @@ export function customerMatchReason(item, match, query = '') {
  * @param {any} row
  */
 export function isMovableAppointment(row) {
+  // A masked «Occupato» row (backlog:9aa5c073) is someone else's private
+  // booking: it never moves, opens no edit form and offers no cancellation
+  // to this viewer — the server masked it, the grid keeps it still.
+  if (row?.masked === true) return false;
   const status = String(row?.status ?? 'booked');
   return status === 'booked' || status === 'confirmed';
 }
 
 /**
- * backlog:3771ac637027 — whether a phrase refusal blocks the AI for now:
- * 'off' (AI switched off or not configured for the space) or 'cap' (the
- * daily AI spend ceiling, 429). Both offer «Compila a mano»; null for any
- * other refusal.
+ * backlog:afa97ffe5a4d — whether the phrase POST met the AI provider
+ * failing (production 18/11: 502 LLM_PROVIDER_FAILED), not the pilot
+ * refusing: the POST retries once, then the card says the assistant is
+ * not answering and offers the manual form. Pure and DOM-free,
+ * unit-tested without a browser.
  * @param {unknown} error
- * @returns {'off'|'cap'|null}
+ */
+export function isProviderFailure(error) {
+  const record = error !== null && typeof error === 'object' ? error : {};
+  return /** @type {any} */ (record).code === 'LLM_PROVIDER_FAILED';
+}
+
+/**
+ * backlog:3771ac637027 — whether a phrase refusal blocks the AI for now:
+ * 'off' (AI switched off or not configured for the space), 'cap' (the
+ * daily AI spend ceiling, 429) or 'down' (the provider failed, even after
+ * the retry — the next phrase may still work). All three offer
+ * «Compila a mano»; null for any other refusal.
+ * @param {unknown} error
+ * @returns {'off'|'cap'|'down'|null}
  */
 export function aiBlockOf(error) {
   const code = error !== null && typeof error === 'object' ? /** @type {any} */ (error).code : null;
   if (code === 'LLM_SPACE_DISABLED' || code === 'LLM_SECRET_UNAVAILABLE') return 'off';
   if (code === 'LLM_DAILY_CAP_EXCEEDED') return 'cap';
+  if (isProviderFailure(error)) return 'down';
   return null;
 }
 
@@ -1854,6 +1985,12 @@ export function createCalendarioView(deps) {
     state.cancelAsk = false;
     state.cancelNote = '';
     state.cancelReason = '';
+    // backlog:573a1e85942f — a folded question forgets its scope pick and any
+    // drag still waiting for one: the next series question starts at «solo
+    // questo», never on a stale wider scope.
+    state.cancelScope = null;
+    state.moveScope = null;
+    state.pendingDragMove = null;
   }
 
   /** This view's popover handle, registered while its popover is painted. */
@@ -1988,6 +2125,14 @@ export function createCalendarioView(deps) {
     cancelNote: '',
     /** The optional reason the operator typed, kept across repaints. */
     cancelReason: '',
+    /** backlog:573a1e85942f — the scope picked for a series cancel, null until a series question paints. */
+    cancelScope: null,
+    /** backlog:573a1e85942f — the scope picked for a series move, null until a series question paints. */
+    moveScope: null,
+    /** backlog:573a1e85942f — a series drag waiting for its scope: `{ id, startsAt, endsAt }`, null otherwise. */
+    pendingDragMove: null,
+    /** backlog:0f2ae629e09b — the recurrence rule the manual form books: null is «Non si ripete». @type {any} */
+    manualRecurrence: null,
     /** Slot chosen on the grid by press-and-drag (Google/Apple style): `{key, start, end}` in Rome minutes. @type {any} */
     selection: null,
     /** Resolved customer display names by `resource:id`, null when the profile is unavailable. @type {Record<string, string|null>} */
@@ -2010,7 +2155,7 @@ export function createCalendarioView(deps) {
     aiNote: '',
     /** The spaces the server said have the AI off: the phrase box stays disabled there only. @type {Set<string>} */
     aiOff: new Set(),
-    /** The last phrase refusal blocked the AI ('off' or 'cap'): the card offers «Compila a mano». @type {'off'|'cap'|null} */
+    /** The last phrase refusal blocked the AI ('off', 'cap' or 'down'): the card offers «Compila a mano». @type {'off'|'cap'|'down'|null} */
     aiBlocked: null,
     /** The last phrase answer carried no draft: the card offers «Compila a mano» too. */
     phraseNoDraft: false,
@@ -2026,6 +2171,8 @@ export function createCalendarioView(deps) {
     draft: null,
     draftNote: '',
     bookingNote: '',
+    /** backlog:1e3393038b8b — the panel note is the missing-data note: while true it is recomputed from the live fields on every edit and repaint, never cleared early. */
+    bookingNoteMissing: false,
     /** The service field's own refusal, painted under it (BO_APPOINTMENT_SERVICE_REFUSED). */
     serviceError: '',
     /** @type {any} */
@@ -2044,6 +2191,8 @@ export function createCalendarioView(deps) {
     draftFill: null,
     /** backlog:913c61ec — the form values the last phrase draft wrote and the ones before it, for «Annulla». @type {{values: Record<string, string>, prior: Record<string, any>}|null} */
     draftWrote: null,
+    /** backlog:3aabaea07bfe — what the last phrase draft set for the customer ({id, prior} on a pick, {query} on a prefill), so «Annulla» restores it. @type {any} */
+    draftCustomer: null,
     /** Latest phrase input, so the "Crea con l'AI" voice can focus it. @type {any} */
     phraseInput: null,
     /** First manual-form field, so "Compila manualmente" can focus it. @type {any} */
@@ -2054,6 +2203,8 @@ export function createCalendarioView(deps) {
     customerQuery: '',
     /** Latest customer search results (`GET /api/customer-data/customers` items). @type {Array<any>} */
     customerItems: [],
+    /** Server-side total of the latest search (pages beyond the first may still be unread). @type {number} */
+    customerServerTotal: 0,
     /** Customer search failure in the operator's own words, or null. @type {string|null} */
     customerError: null,
     /** The last customer search answer was read in part (complete:false). */
@@ -2398,7 +2549,7 @@ export function createCalendarioView(deps) {
    */
   async function loadCalendar() {
     try {
-      const answer = await client.request('/api/profile');
+      const answer = await readCachedProfile(client);
       const items = answer?.connections?.available === true && Array.isArray(answer.connections.items)
         ? answer.connections.items
         : null;
@@ -2689,11 +2840,12 @@ export function createCalendarioView(deps) {
     const size = typeof pop.getBoundingClientRect === 'function' ? pop.getBoundingClientRect() : null;
     const width = Number(size?.width) || 340;
     const height = Number(size?.height) || 420;
-    const pick = main.querySelector?.('[data-role="slot-pick"]');
+    const draft = main.querySelector?.('[data-role="slot-pick"]');
+    const pick = draft?.getAttribute('hidden') === null ? draft : null;
     if (!pick && (viewportWidth <= 0 || viewportHeight <= 0)) return;
     // backlog:3582d91635cb: the form never leaves the screen — beside the
     // picked slot, or at the top right of the grid, then clamped to the
-    // viewport with its live height (customer suggestions open included).
+    // viewport with its live height.
     if (pick && typeof pick.getBoundingClientRect === 'function') {
       const at = pick.getBoundingClientRect();
       if (viewportWidth <= 0 || viewportHeight <= 0) {
@@ -2711,15 +2863,6 @@ export function createCalendarioView(deps) {
     const leftVp = Math.min(Math.max(box.right - 12 - width, margin), Math.max(margin, viewportWidth - margin - width));
     pop.setAttribute('style', `left: ${Math.round(leftVp - box.left)}px; top: ${Math.round(topVp - box.top)}px`);
   }
-
-  /** The open form popover, re-seated after its height changed (suggestions in or out). */
-  function reseatFormPopover() {
-    const pop = mount.querySelector('[data-role="manual-pop"]');
-    const main = mount.querySelector('.cal-main');
-    if (!pop || !main || pop.getAttribute('hidden') !== null) return;
-    placePopover(main, pop);
-  }
-
 
   /**
    * BO-F6-11 fetta 2 (specs/calendario.md C3): the "Nuovo appuntamento" menu.
@@ -3179,6 +3322,7 @@ export function createCalendarioView(deps) {
     state.selection = null;
     state.manualOpen = false;
     state.manual = null;
+    state.manualRecurrence = null;
     // backlog:134f3ed7 (review giro 1 P2) — like markBooked(): the typed
     // marks go with the values, or the next opening reads the proposed
     // date as «written» and raises a false unsaved-text warning.
@@ -3191,6 +3335,7 @@ export function createCalendarioView(deps) {
     state.customerError = null;
     state.customerPartial = false;
     state.bookingNote = '';
+    state.bookingNoteMissing = false;
     state.serviceError = '';
     state.confirmed = null;
     renderAll();
@@ -3479,6 +3624,20 @@ export function createCalendarioView(deps) {
       suppressEventClick = false;
       return;
     }
+    // backlog:573a1e85942f — a series occurrence never moves on drop alone:
+    // the drop waits in the move form, where the operator picks the scope.
+    // A single row keeps the old direct move.
+    if (drag.row?.seriesKey) {
+      suppressEventClick = true;
+      resetPopSteps();
+      state.selectedId = String(drag.row.id ?? '');
+      state.moveOpen = true;
+      state.cancelAsk = false;
+      state.moveNote = '';
+      state.pendingDragMove = { id: drag.row.id, startsAt: startIso, endsAt: endIso };
+      renderAll();
+      return;
+    }
     await commitEventMove(drag.row, startIso, endIso, { fromDrag: true });
   }
 
@@ -3506,9 +3665,9 @@ export function createCalendarioView(deps) {
    * (`BO_CRM_PENDING`) stays where the operator dropped it and the week is
    * read again shortly, never reverted as if refused.
    * @param {any} row @param {string} startsAt @param {string} endsAt
-   * @param {{fromDrag?: boolean}} [options]
+   * @param {{fromDrag?: boolean, scope?: string}} [options]
    */
-  async function commitEventMove(row, startsAt, endsAt, { fromDrag = false } = {}) {
+  async function commitEventMove(row, startsAt, endsAt, { fromDrag = false, scope = null } = {}) {
     // The generation this write started from (review #757): a route away
     // during the request invalidates the view, and the late answer must not
     // repaint the calendar over the next screen nor start another week load.
@@ -3553,6 +3712,12 @@ export function createCalendarioView(deps) {
       const body = row.id !== undefined && row.id !== null && String(row.id) !== ''
         ? { id: row.id, startsAt, endsAt }
         : { sourceKey: row.sourceKey, startsAt, endsAt };
+      // backlog:573a1e85942f — the scope rides only for a series occurrence.
+      if (scope !== null) {
+        body.scope = scope;
+        const spaceId = readSpace();
+        if (spaceId !== '') body.spaceId = spaceId;
+      }
       const answer = await client.request('/api/appointments/reschedule', { method: 'POST', body });
       const moved = answer?.appointment ?? null;
       if (moved && typeof moved === 'object') {
@@ -3561,6 +3726,9 @@ export function createCalendarioView(deps) {
       }
       const day = romeDayKey(row.startsAt);
       state.moveOpen = false;
+      // backlog:573a1e85942f — a confirmed move answers any drag that waited
+      // for its scope; a refused one keeps the drop so the operator retries.
+      state.pendingDragMove = null;
       // backlog:7587307d5215: the day and the date, like a person says it —
       // «Spostato a martedì 10 novembre, 10:30–11:15.».
       // backlog:667f1f1c: a stretch keeps its start and changes its end —
@@ -3569,6 +3737,9 @@ export function createCalendarioView(deps) {
       outcome = isStretch
         ? { text: `Allungato a ${date}${romeTime(row.startsAt) ?? ''}–${romeTime(row.endsAt) ?? ''}.`, error: false }
         : { text: `Spostato a ${date}${romeTime(row.startsAt) ?? ''}–${romeTime(row.endsAt) ?? ''}.`, error: false };
+      if (scope !== null && (answer?.pushError != null || answer?.push?.status === 'conflict')) {
+        outcome = { text: 'Serie spostata in Accordo. Controlla lo spostamento su Google Calendar.', error: true };
+      }
       ok = true;
     } catch (error) {
       if (error?.code === 'BO_CRM_PENDING') {
@@ -3753,13 +3924,14 @@ export function createCalendarioView(deps) {
       // 30 minutes. Releasing opens the Nuovo appuntamento form beside the
       // chosen block, already filled with day, start and end.
       if (state.selection && state.selection.key === key) {
+        const { start, end } = state.selection;
         col.appendChild(el(doc, 'div', {
           className: 'cal-pick',
           attrs: {
             'data-role': 'slot-pick',
-            style: `grid-row: ${rowsOf(state.selection.start, state.selection.end)}; grid-column: 1 / -1`,
+            ...(slotPickOverlapsGrid(start, end) ? { style: slotPickStyle(start, end) } : { hidden: '' }),
           },
-          text: `${minutesLabel(state.selection.start)}–${minutesLabel(state.selection.end)}`,
+          text: `${minutesLabel(start)}–${minutesLabel(end)}`,
         }));
       }
       bindSlotDrag(col, key);
@@ -3951,6 +4123,9 @@ export function createCalendarioView(deps) {
    * name; the free notes move to the detail card.
    */
   function titleOf(row) {
+    // A masked row (backlog:9aa5c073) is someone else's private booking:
+    // the grid reads only «Occupato» — never the service, never the customer.
+    if (row?.masked === true) return 'Occupato';
     const service = serviceLabel(row?.serviceKey, state.services);
     const customer = displayNameOf(row, subjectKeyOf(row));
     return customer ? `${service} · ${customer}` : service;
@@ -4120,6 +4295,20 @@ export function createCalendarioView(deps) {
       className: 'cal-pop-when',
       text: `${day} · ${romeTime(row?.startsAt) ?? '?'}–${romeTime(row?.endsAt) ?? '?'}`,
     }));
+    // A masked row (backlog:9aa5c073) is someone else's private booking:
+    // the card reads «Occupato», the time and the team person — never the
+    // customer, the service, the note or the origin. No edit, no
+    // cancellation: isMovableAppointment already shut those tools above.
+    if (row?.masked === true) {
+      const member = resolveMemberName(row?.teamMemberId, parseMemberFilter(state.memberFilter), state.members);
+      if (typeof member === 'string' && member !== '') {
+        const person = el(doc, 'p', { className: 'cal-pop-row cal-pop-person', attrs: { 'data-role': 'event-member' } });
+        person.appendChild(el(doc, 'span', { className: `cal-avatar ${tint}`, text: memberInitials(member), attrs: { 'aria-hidden': 'true' } }));
+        person.appendChild(el(doc, 'span', { text: member }));
+        pop.appendChild(person);
+      }
+      return pop;
+    }
     // The move outcome (backlog:3d0fbe7dc8d1): success or the Italian
     // refusal, beside the event it belongs to. It clears on the next
     // selection change (the click handler above).
@@ -4264,6 +4453,12 @@ export function createCalendarioView(deps) {
           : 'Arriva da Google Calendar: lo annullo qui in Accordo. Su Google Calendar l’evento resta: cancellalo anche lì.',
       }));
     }
+    // backlog:573a1e85942f — one occurrence of a series asks which part of
+    // the series goes: a single row keeps its wire with no scope at all.
+    if (row?.seriesKey) {
+      if (state.cancelScope === null) state.cancelScope = 'single';
+      box.appendChild(seriesScopeField(doc, 'cancel-scope', state.cancelScope, (value) => { state.cancelScope = value; }));
+    }
     const field = el(doc, 'label', { className: 'cal-move-field', text: 'Motivo (facoltativo)' });
     const reason = el(doc, 'input', { attrs: { name: 'cancel-reason', type: 'text', autocomplete: 'off', maxlength: '300' } });
     reason.value = state.cancelReason;
@@ -4327,14 +4522,20 @@ export function createCalendarioView(deps) {
     let failure = '';
     let pushFailed = false;
     let pushedToGoogle = false;
+    let scope = null;
     try {
       const reason = cancelReasonFrom(state.cancelReason);
       const spaceId = readSpace();
+      // backlog:573a1e85942f — the scope rides only for a series occurrence,
+      // read once: the success path folds the question (resetting the pick)
+      // before the toast speaks.
+      scope = row?.seriesKey ? (state.cancelScope ?? 'single') : null;
       const body = id !== ''
         ? { id: row.id, reason, spaceId }
         : { sourceKey: row.sourceKey, reason, spaceId };
+      if (scope !== null) body.scope = scope;
       const answer = await client.request('/api/appointments/cancel', { method: 'POST', body });
-      pushFailed = answer?.pushError != null;
+      pushFailed = answer?.pushError != null || answer?.push?.status === 'conflict';
       // backlog:27923678 — Google is named only on the real outcome: the
       // answer carried a push. A push: null (no sync link) stays silent.
       pushedToGoogle = !pushFailed && answer?.push != null;
@@ -4370,14 +4571,19 @@ export function createCalendarioView(deps) {
       // backlog:27923678 — the Accordo cancellation stands even when Google
       // was unreachable: the toast then names the manual removal on Google,
       // never a silent divergence. Google is named on success only when the
-      // answer proves the push landed there.
+      // answer proves the push landed there. backlog:573a1e85942f — a scoped
+      // series cancel names the part that went, like the question did.
       if (typeof deps.toast === 'function') {
         deps.toast(
           pushFailed
-            ? 'Appuntamento annullato in Accordo, ma su Google Calendar va tolto a mano.'
-            : pushedToGoogle && originOf(row) === 'google'
-              ? 'Appuntamento annullato qui e su Google Calendar.'
-              : 'Appuntamento annullato.',
+            ? (scope === 'all'
+              ? 'Serie annullata in Accordo. Controlla l’annullamento su Google Calendar.'
+              : 'Appuntamento annullato in Accordo, ma su Google Calendar va tolto a mano.')
+            : scope !== null && scope !== 'single'
+              ? 'Serie annullata: la settimana si rilegge.'
+              : pushedToGoogle && originOf(row) === 'google'
+                ? 'Appuntamento annullato qui e su Google Calendar.'
+                : 'Appuntamento annullato.',
           pushFailed,
         );
       }
@@ -4411,11 +4617,31 @@ export function createCalendarioView(deps) {
   function renderMoveForm(row) {
     const box = el(doc, 'div', { className: 'cal-move', attrs: { 'data-role': 'move-form' } });
     box.appendChild(el(doc, 'h3', { className: 'cal-move-title', text: 'Sposta' }));
-    const dayKey = romeDayKey(row?.startsAt) ?? '';
+    // backlog:573a1e85942f — a drag that landed on a series occurrence waits
+    // here for its scope: the fields show the drop, nothing moves yet.
+    const pending = state.pendingDragMove !== null && String(state.pendingDragMove.id ?? '') === String(row?.id ?? '')
+      ? state.pendingDragMove
+      : null;
+    if (pending !== null) {
+      box.appendChild(el(doc, 'p', {
+        className: 'cal-pop-hint',
+        attrs: { 'data-role': 'move-drag-scope' },
+        text: 'Occorrenza di serie trascinata: scegli cosa spostare, poi premi Sposta.',
+      }));
+    }
+    // backlog:573a1e85942f — like the cancel question, a series occurrence
+    // asks which part moves; a single row keeps its wire.
+    if (row?.seriesKey) {
+      if (state.moveScope === null) state.moveScope = 'single';
+      box.appendChild(seriesScopeField(doc, 'move-scope', state.moveScope, (value) => { state.moveScope = value; }));
+    }
+    const dayKey = pending?.startsAt !== undefined && pending !== null
+      ? romeDayKey(pending.startsAt) ?? ''
+      : romeDayKey(row?.startsAt) ?? '';
     const fields = [
       { name: 'move-date', label: 'Giorno (AAAA-MM-GG)', value: dayKey },
-      { name: 'move-start', label: 'Inizio (HH:MM)', value: romeTime(row?.startsAt) ?? '' },
-      { name: 'move-end', label: 'Fine (HH:MM)', value: romeTime(row?.endsAt) ?? '' },
+      { name: 'move-start', label: 'Inizio (HH:MM)', value: pending !== null ? romeTime(pending.startsAt) ?? '' : romeTime(row?.startsAt) ?? '' },
+      { name: 'move-end', label: 'Fine (HH:MM)', value: pending !== null ? romeTime(pending.endsAt) ?? '' : romeTime(row?.endsAt) ?? '' },
     ];
     const inputs = {};
     for (const field of fields) {
@@ -4467,7 +4693,10 @@ export function createCalendarioView(deps) {
       renderAll();
       return;
     }
-    await commitEventMove(row, startsAt, endsAt);
+    // backlog:573a1e85942f — the scope rides only for a series occurrence,
+    // and a confirmed drag answers the drop it waited on.
+    const scope = row?.seriesKey ? (state.moveScope ?? 'single') : null;
+    await commitEventMove(row, startsAt, endsAt, scope !== null ? { scope } : {});
   }
 
   /**
@@ -4638,15 +4867,35 @@ export function createCalendarioView(deps) {
   async function phraseAnswer({ resumeId = null, seq }) {
     let requestId = resumeId;
     if (requestId === null) {
+      // backlog:afa97ffe5a4d (production 18/11: the phrase POST met a 502
+      // LLM_PROVIDER_FAILED and the card gave up): a provider error retries
+      // the same POST once — the pilot's provider hiccups, the sentence is
+      // still there, so the operator never retypes it.
+      // Codex P2 on #1062: the retry resends the phrase (and space) that
+      // asked — never a later edit of the still-enabled field — and never
+      // after a newer submission owned the card.
+      const sentPhrase = state.phrase;
+      const sentSpace = readSpace();
+      const postPhrase = () => client.request('/api/appointments/phrase', {
+        method: 'POST',
+        body: { spaceId: sentSpace, phrase: sentPhrase },
+      });
+      let failed;
       try {
-        return await client.request('/api/appointments/phrase', {
-          method: 'POST',
-          body: { spaceId: readSpace(), phrase: state.phrase },
-        });
+        return await postPhrase();
       } catch (error) {
-        requestId = pendingRequestId(error, 'BO_PHRASE_PENDING');
-        if (requestId === null) throw error;
+        failed = error;
       }
+      if (isProviderFailure(failed)) {
+        if (seq !== phraseSeq) throw Object.assign(new Error('stale'), { code: 'PHRASE_STALE' });
+        try {
+          return await postPhrase();
+        } catch (error) {
+          failed = error;
+        }
+      }
+      requestId = pendingRequestId(failed, 'BO_PHRASE_PENDING');
+      if (requestId === null) throw failed;
     }
     // A route away (or a newer search) during the POST owns the mount now:
     // never paint the waiting card over it (review #664, backlog:607f33ee).
@@ -4662,6 +4911,116 @@ export function createCalendarioView(deps) {
     if (read.error) throw read.error;
     if (read.pending) throw Object.assign(new Error('pending'), { code: 'PHRASE_STILL_PENDING', requestId: read.requestId });
     return read.answer;
+  }
+
+  /**
+   * backlog:3aabaea07bfe — the customer the phrase books for: the draft's
+   * customer text (the name after «per»), or a serviceKey that reads like
+   * one, is resolved against the customer list before anything paints. One
+   * exact visible name match proposes that customer in the customer field;
+   * several matches prefill the search so the operator chooses; a serviceKey
+   * that exactly names a known customer is dropped from the draft, so the
+   * name never reaches the service field. The list read is bounded (five
+   * pages of ten, like the manual search) and never paints; a stale or
+   * failed read changes nothing, while the deterministic text rule (the
+   * stated customer equal to the drafted service) still drops the service.
+   * @param {any} draft @param {number} seq @param {string} askedSpace
+   */
+  async function resolveDraftCustomer(draft, seq, askedSpace) {
+    if (!draft || typeof draft !== 'object') return draft;
+    const customerText = draftCustomerText(draft);
+    const serviceText = typeof draft.serviceKey === 'string' ? draft.serviceKey.trim() : '';
+    const normCustomer = normalizeCustomerName(customerText);
+    const normService = normalizeCustomerName(serviceText);
+    const names = [];
+    if (normCustomer !== '') names.push({ norm: normCustomer, query: customerText });
+    if (normService !== '' && normService !== normCustomer) {
+      names.push({ norm: normService, query: serviceText.replace(/[-_]+/g, ' ') });
+    }
+    if (names.length === 0) return draft;
+    /** @type {Array<any>} */
+    const rows = [];
+    try {
+      for (const { query } of names) {
+        if (seq !== phraseSeq || readSpace() !== askedSpace) return draft;
+        let page = 1;
+        let pages = 1;
+        for (; page <= Math.min(pages, 5); page += 1) {
+          const params = new URLSearchParams({ q: query, page: String(page), pageSize: '10' });
+          if (askedSpace) params.set('spaceId', askedSpace);
+          const answer = await client.request(`/api/customer-data/customers?${params.toString()}`);
+          if (seq !== phraseSeq || readSpace() !== askedSpace) return draft;
+          if (Array.isArray(answer?.items)) {
+            for (const item of answer.items) {
+              if (!customerResultVisible(item, Array.isArray(item?.searchMatch) ? item.searchMatch : null, query)) continue;
+              if (rows.some((seen) => seen?.resource === item?.resource && seen?.id === item?.id)) continue;
+              rows.push(item);
+            }
+          }
+          const totalPages = Number(answer?.pages ?? 1);
+          pages = Number.isFinite(totalPages) && totalPages >= 1 ? Math.floor(totalPages) : 1;
+          // backlog:3aabaea07bfe — no early break on the first exact match:
+          // homonyms may sit on later pages, and stopping early would
+          // auto-pick the first one instead of listing the candidates. The
+          // read stays bounded (five pages of ten, like the manual search).
+        }
+      }
+    } catch {
+      // A failed read never breaks the phrase: fall through to the text rule.
+    }
+    if (seq !== phraseSeq || readSpace() !== askedSpace) return draft;
+    const exact = (norm) => rows.filter((item) => normalizeCustomerName(item?.name) === norm);
+    const customerHits = normCustomer === '' ? [] : exact(normCustomer);
+    const serviceHits = normService === '' ? [] : exact(normService);
+    // backlog:3aabaea07bfe — a same-named customer drops the service only
+    // in the legacy service-only shape, or when the service reads as the
+    // stated customer itself: with a different customer stated, a real
+    // service survives the collision.
+    const dropService = serviceText !== ''
+      && ((customerText === '' && serviceHits.length > 0)
+        || (normCustomer !== '' && normService === normCustomer));
+    let fixed = draft;
+    if (dropService) {
+      fixed = { ...draft };
+      delete fixed.serviceKey;
+    }
+    // The stated customer wins; the legacy service-only shape still proposes
+    // the customer its service text names. Never a guess among homonyms.
+    const unique = customerText !== ''
+      ? (customerHits.length === 1 ? customerHits[0] : null)
+      : (serviceHits.length === 1 ? serviceHits[0] : null);
+    const prior = state.customerPick ?? null;
+    if (unique !== null) {
+      const id = typeof unique?.id === 'string' ? unique.id : '';
+      const resource = typeof unique?.resource === 'string' && unique.resource !== '' ? unique.resource : 'contact';
+      const name = typeof unique?.name === 'string' && unique.name !== '' ? unique.name : null;
+      if (id !== '' && name !== null) {
+        state.customerPick = { resource, id, name };
+        state.customerQuery = '';
+        state.customerItems = [];
+        state.customerError = null;
+        state.draftCustomer = { id, query: null, prior };
+        return fixed;
+      }
+    }
+    if (customerText !== '' && customerHits.length > 1) {
+      // Homonyms: no guess — the search box lists the candidates instead.
+      state.customerQuery = customerText;
+      state.customerItems = customerHits;
+      state.customerError = null;
+      state.draftCustomer = { id: null, query: customerText, prior };
+    } else if (customerText === '' && serviceHits.length > 1) {
+      // backlog:3aabaea07bfe — the legacy service-only shape naming a
+      // customer with homonyms: no guess either — the candidates ride the
+      // search box under the readable query, instead of dropping the
+      // service in silence with no list to pick from.
+      const readable = serviceText.replace(/[-_]+/g, ' ');
+      state.customerQuery = readable;
+      state.customerItems = serviceHits;
+      state.customerError = null;
+      state.draftCustomer = { id: null, query: readable, prior };
+    }
+    return fixed;
   }
 
   /** @param {string} phrase @param {{resumeId?: string|null}} [options] */
@@ -4680,6 +5039,7 @@ export function createCalendarioView(deps) {
     }
     state.aiLoading = true;
     state.draft = null;
+    state.draftCustomer = null;
     state.draftNote = '';
     state.proposals = [];
     state.aiNote = '';
@@ -4692,6 +5052,10 @@ export function createCalendarioView(deps) {
     // The space that asks it (review #664): a queued id is never read back
     // under another space.
     const askedSpace = readSpace();
+    // backlog:3aabaea07bfe — restores what the form held before this phrase
+    // when its draft is refused or fails; assigned before the customer
+    // resolves, so the catch below can use it too.
+    let dropPhraseCustomer = () => {};
     try {
       const answer = await phraseAnswer({ resumeId, seq });
       // e98e7a346b37: the asking space left while the answer was on its way
@@ -4704,15 +5068,38 @@ export function createCalendarioView(deps) {
       state.phrase = asked;
       // backlog:913c61ec: a timed draft without an end closes at its minutes,
       // so the card, the form's Fine and the search all read the same slot.
-      const draft = draftWithEnd(answer?.draft ?? null);
+      // backlog:3aabaea07bfe: the customer the sentence names is resolved
+      // before anything paints, so an existing customer lands in the
+      // customer field and their name never reaches the service field.
+      // backlog:3aabaea07bfe — what the form held before this phrase, so a
+      // refused or failed draft restores it: the next manual booking never
+      // inherits this phrase's customer.
+      const customerBefore = {
+        pick: state.customerPick ?? null,
+        query: state.customerQuery,
+        items: state.customerItems,
+        error: state.customerError,
+        draftCustomer: state.draftCustomer ?? null,
+      };
+      dropPhraseCustomer = () => {
+        state.customerPick = customerBefore.pick;
+        state.customerQuery = customerBefore.query;
+        state.customerItems = customerBefore.items;
+        state.customerError = customerBefore.error;
+        state.draftCustomer = customerBefore.draftCustomer;
+      };
+      const draft = await resolveDraftCustomer(draftWithEnd(answer?.draft ?? null), seq, askedSpace);
+      if (seq !== phraseSeq || readSpace() !== askedSpace) return;
       state.draft = draft;
       if (!draft) {
+        dropPhraseCustomer();
         state.draftNote = 'Nessuna bozza dalla frase: riscrivila, o compila l’appuntamento a mano.';
         state.phraseNoDraft = true;
         return;
       }
       const member = typeof draft.teamMemberId === 'string' ? draft.teamMemberId : '';
       if (member === '') {
+        dropPhraseCustomer();
         state.draftNote = '';
         state.draft = null;
         state.aiNote = 'Dalla frase non capisco la persona: scrivi con chi, per esempio «trova 45 minuti con Marco».';
@@ -4739,6 +5126,7 @@ export function createCalendarioView(deps) {
       }
       const bounds = suggestBounds(dayKey, draft);
       if (!bounds) {
+        dropPhraseCustomer();
         state.aiNote = 'Settimana non valida.';
         return;
       }
@@ -4760,6 +5148,7 @@ export function createCalendarioView(deps) {
       const knownTeam = Array.isArray(state.members)
         && personRows([], [], state.members).length > 0;
       if (memberIds.length === 0 && knownTeam && !isTechnicalMemberText(member)) {
+        dropPhraseCustomer();
         state.draftNote = '';
         // backlog:a16726b5ea76 (follow-up, supervisor 18/11): a name the
         // known team does not hold was never «in the team» — the phrase did
@@ -4815,6 +5204,7 @@ export function createCalendarioView(deps) {
       }
       if (seq !== phraseSeq || state.weekKeys !== searchKeys || readSpace() !== askedSpace) return;
       if (!heldWeek) {
+        dropPhraseCustomer();
         state.aiNote = 'Non riesco a leggere gli appuntamenti di quella settimana: riprova tra poco.';
         return;
       }
@@ -4860,6 +5250,7 @@ export function createCalendarioView(deps) {
       // e98e7a346b37: a late refusal from the space just left never locks or
       // labels the new space — it never refused anything.
       if (seq !== phraseSeq || readSpace() !== askedSpace) return;
+      dropPhraseCustomer();
       state.draft = null;
       state.draftNote = '';
       state.proposals = [];
@@ -4968,6 +5359,22 @@ export function createCalendarioView(deps) {
     state.draft = null;
     state.draftNote = '';
     state.draftFill = null;
+    // backlog:3aabaea07bfe — a customer this draft proposed goes back too:
+    // the pick returns to what the form held before, a prefilled search
+    // clears only while the operator chose nobody since.
+    const draftedCustomer = state.draftCustomer;
+    state.draftCustomer = null;
+    if (draftedCustomer) {
+      if (draftedCustomer.id !== null && draftedCustomer.id !== undefined) {
+        if (state.customerPick !== null && state.customerPick?.id === draftedCustomer.id) {
+          state.customerPick = draftedCustomer.prior ?? null;
+        }
+      } else if (draftedCustomer.query && state.customerPick === null && state.customerQuery === draftedCustomer.query) {
+        state.customerQuery = '';
+        state.customerItems = [];
+        state.customerError = null;
+      }
+    }
     state.proposals = [];
     state.aiNote = '';
     state.phraseNoDraft = false;
@@ -5028,6 +5435,12 @@ export function createCalendarioView(deps) {
    * page and shows five rows at most. Late answers paint the live results
    * box only — never a full re-render, so the operator keeps typing without
    * losing focus. Stale answers lose the token race and paint nothing.
+   * backlog:f6b9d189 (owner 20/11, regression on #1067: «pr» read «Nessun
+   * cliente» while the server found 19 — the first page held company-only
+   * rows the form hides, and the second page was never asked): when the
+   * visible filter empties the page, the search asks for the next pages
+   * until five visible rows or no more pages, never «nessun cliente» while
+   * the server still has rows to read.
    * @param {unknown} query
    */
   async function searchCustomers(query) {
@@ -5038,39 +5451,57 @@ export function createCalendarioView(deps) {
       state.customerItems = [];
       state.customerError = null;
       paintCustomerResults(liveCustomerBox());
-      reseatFormPopover();
       return;
     }
     // The space the search asked in: an answer never paints in another one.
     const askedSpace = readSpace();
     try {
-      const params = new URLSearchParams({ q, page: '1', pageSize: '10' });
       const spaceId = askedSpace;
-      if (spaceId) params.set('spaceId', spaceId);
-      const controller = typeof AbortController === 'function' ? new AbortController() : null;
-      customerAbort = controller;
-      const answer = await client.request(
-        `/api/customer-data/customers?${params.toString()}`,
-        controller ? { signal: controller.signal } : {},
-      );
-      if (customerAbort === controller) customerAbort = null;
-      if (token !== customerSeq || readSpace() !== askedSpace) return;
-      state.customerItems = (Array.isArray(answer?.items) ? answer.items : []).slice(0, 5);
+      const read = [];
+      let page = 1;
+      let pages = 1;
+      let partial = false;
+      let serverTotal = 0;
+      // At most five pages of ten: bounded, sequential, same read-only list.
+      for (; page <= Math.min(pages, 5); page += 1) {
+        const params = new URLSearchParams({ q, page: String(page), pageSize: '10' });
+        if (spaceId) params.set('spaceId', spaceId);
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        customerAbort = controller;
+        const answer = await client.request(
+          `/api/customer-data/customers?${params.toString()}`,
+          controller ? { signal: controller.signal } : {},
+        );
+        if (customerAbort === controller) customerAbort = null;
+        if (token !== customerSeq || readSpace() !== askedSpace) return;
+        if (Array.isArray(answer?.items)) read.push(...answer.items);
+        if (answer?.complete === false) partial = true;
+        const answeredTotal = Number(answer?.total ?? 0);
+        if (Number.isFinite(answeredTotal) && answeredTotal > serverTotal) serverTotal = answeredTotal;
+        const totalPages = Number(answer?.pages ?? 1);
+        pages = Number.isFinite(totalPages) && totalPages >= 1 ? Math.floor(totalPages) : 1;
+        const visible = read.filter((item) => customerResultVisible(
+          item, Array.isArray(item?.searchMatch) ? item.searchMatch : null, q,
+        ));
+        if (visible.length >= 5) break;
+      }
+      state.customerItems = read;
+      state.customerServerTotal = serverTotal;
       // backlog:d128847d21fc: a list the server read only in part says so,
       // never a flat «nessun cliente».
-      state.customerPartial = answer?.complete === false;
+      state.customerPartial = partial;
       state.customerError = null;
     } catch (error) {
       // An aborted request belongs to a search a newer keystroke replaced.
       if (token !== customerSeq || error?.name === 'AbortError' || readSpace() !== askedSpace) return;
       state.customerPartial = false;
       state.customerItems = [];
+      state.customerServerTotal = 0;
       state.customerError = humanReadError(error, {
         failed: 'L’elenco non si è potuto leggere. Riprova più tardi.',
       });
     }
     paintCustomerResults(liveCustomerBox());
-    reseatFormPopover();
   }
 
   /**
@@ -5099,19 +5530,26 @@ export function createCalendarioView(deps) {
   function paintCustomerResults(box) {
     if (!box || typeof box.appendChild !== 'function') return;
     while (box.firstChild) box.removeChild(box.firstChild);
+    box.scrollTop = 0;
     if (state.customerError) {
       box.appendChild(el(doc, 'p', { className: 'empty', text: state.customerError }));
       return;
     }
     if (String(state.customerQuery ?? '').trim().length < 2) return;
     const query = String(state.customerQuery ?? '');
+    // backlog:f6b9d189 (owner 20/11 «pr»): the search may have read several
+    // pages — the box still shows five rows at most.
     const explained = state.customerItems.filter((item) => customerResultVisible(
       item, Array.isArray(item?.searchMatch) ? item.searchMatch : null, query,
-    ));
+    )).slice(0, 5);
     if (explained.length === 0) {
+      // The server found rows but none the form can explain (company-only
+      // matches): honest about the read rows, never a flat «nessun cliente»
+      // while the server has more.
+      const readAny = state.customerItems.length > 0 || (state.customerServerTotal ?? 0) > 0;
       box.appendChild(el(doc, 'p', {
         className: 'empty',
-        text: state.customerPartial
+        text: (state.customerPartial || readAny)
           ? 'Nessun cliente corrisponde tra quelli letti: l’elenco è parziale. Prova con nome o cognome.'
           : 'Nessun cliente corrisponde. Prova con un altro nome.',
       }));
@@ -5136,9 +5574,15 @@ export function createCalendarioView(deps) {
       const name = nameOf(item);
       const pick = uiSecondaryButton(doc, name);
       const match = Array.isArray(item?.searchMatch) ? item.searchMatch : customerLocalBlame(item, query);
+      // backlog:f6b9d189 (owner 20/11 «-note@»/«.dan» nascosti nei puntini):
+      // when the name does not explain the query the anchored motive wins
+      // even between homonyms — the disambiguator («pr…@») would hide the
+      // matched piece. It falls back to the disambiguator only when no
+      // motive can print it.
+      const motive = customerNameExplains(item, match, query) ? null : customerMatchReason(item, match, query);
       const hint = (seen.get(name.toLowerCase()) ?? 0) > 1
-        ? customerHint(item, explained)
-        : (customerNameExplains(item, match, query) ? null : customerMatchReason(item, match, query));
+        ? (motive ?? customerHint(item, explained))
+        : motive;
       if (hint !== null) {
         pick.appendChild(el(doc, 'span', { className: 'cal-customer-hint', text: ` · ${hint}` }));
       }
@@ -5146,9 +5590,10 @@ export function createCalendarioView(deps) {
         // Review #690 (P2): the choice ends the search — no pending timer or
         // request in flight reads again after it.
         cancelCustomerSearch();
-        // backlog:134f3ed7 — the pick is the missing data: the note goes
-        // with the repaint.
-        state.bookingNote = '';
+        // backlog:134f3ed7 + backlog:1e3393038b8b — the pick fills one
+        // datum, never the note: a missing-data note stays (recomputed on
+        // the repaint below) while other data is still missing.
+        if (!state.bookingNoteMissing) state.bookingNote = '';
         state.customerPick = {
           resource: typeof item?.resource === 'string' && item.resource !== '' ? item.resource : 'contact',
           id: typeof item?.id === 'string' ? item.id : '',
@@ -5167,6 +5612,32 @@ export function createCalendarioView(deps) {
   function priceToCents(raw) {
     const price = String(raw ?? '').replace(',', '.');
     return price === '' ? null : Math.round(Number(price) * 100);
+  }
+
+  /**
+   * A proposal Conferma (row or ghost) books through confirmBooking: the
+   * claim is the manual form the operator sees, with the slot's person and
+   * times. The source key binds member, slot and customer, so a retry or a
+   * double click replays instead of double-booking.
+   * @param {{teamMemberId?: unknown, startsAt?: unknown, endsAt?: unknown}} [slotFill]
+   */
+  function reopenManual(slotFill) {
+    if (slotFill) {
+      const fillMember = typeof slotFill.teamMemberId === 'string' ? slotFill.teamMemberId : '';
+      const fillDate = romeDayKey(slotFill.startsAt);
+      const fillStartMin = romeMinutes(slotFill.startsAt);
+      const fillEndMin = romeMinutes(slotFill.endsAt);
+      const manual = { ...(state.manual ?? {}) };
+      if (fillMember !== '') manual.teamMemberId = fillMember;
+      if (typeof fillDate === 'string' && fillDate !== '') manual.date = fillDate;
+      if (fillStartMin !== null) manual.start = minutesLabel(fillStartMin);
+      if (fillEndMin !== null) manual.end = minutesLabel(fillEndMin);
+      state.manual = manual;
+    }
+    if (!state.manualOpen) {
+      state.manualOpen = true;
+      ensureManualDefaults();
+    }
   }
 
   /**
@@ -5194,6 +5665,9 @@ export function createCalendarioView(deps) {
       renderAll();
       return;
     }
+    // Team visibility (backlog:9aa5c073): the slot Conferma books the claim
+    // the operator sees — the live select value, like the manual Conferma.
+    const slotVisibility = manualValue('visibility');
     const claim = bookingClaim({
       spaceId: readSpace(),
       customer: pickedCustomer(),
@@ -5203,6 +5677,7 @@ export function createCalendarioView(deps) {
       startsAt,
       endsAt,
       notes: manualValue('notes') === '' ? null : manualValue('notes'),
+      visibility: slotVisibility === '' ? undefined : slotVisibility,
       location: manualValue('location') === '' ? null : manualValue('location'),
       locationUrl: manualValue('locationUrl') === '' ? null : manualValue('locationUrl'),
     });
@@ -5212,6 +5687,12 @@ export function createCalendarioView(deps) {
       state.aiNote = state.servicesMode === 'failed'
         ? 'I servizi prenotabili non si sono potuti leggere: riprova tra poco.'
         : 'Scegli il servizio dal listino nel modulo «Nuovo appuntamento», poi conferma.';
+      // The note names the form: reopen it even when shut, and keep the
+      // missing-data note there too.
+      state.bookingNote = state.servicesMode === 'failed'
+        ? 'I servizi prenotabili non si sono potuti leggere: riprova tra poco, nessuna prenotazione parte senza.'
+        : 'Mancano dei dati: servizio. Sceglilo dal listino e conferma.';
+      reopenManual({ teamMemberId: member, startsAt, endsAt });
       renderAll();
       return;
     }
@@ -5222,6 +5703,8 @@ export function createCalendarioView(deps) {
       // never a 400 with «Riprova più tardi».
       state.serviceError = presend;
       state.aiNote = CONFIRM_SERVICE_NOTE;
+      state.bookingNote = 'Prenotazione non riuscita: scegli un servizio dal listino.';
+      reopenManual({ teamMemberId: member, startsAt, endsAt });
       renderAll();
       return;
     }
@@ -5254,11 +5737,14 @@ export function createCalendarioView(deps) {
         // The cause is the service field: say it there, and point at it here.
         state.serviceError = refusal;
         state.aiNote = CONFIRM_SERVICE_NOTE;
+        state.bookingNote = 'Prenotazione non riuscita: scegli un servizio dal listino.';
+        reopenManual({ teamMemberId: member, startsAt, endsAt });
       } else {
         state.aiNote = humanWriteError(error, {
           failed: CONFIRM_FORM_NOTE,
           notComposed: 'Il calendario non è composto in questo spazio.',
         });
+        reopenManual({ teamMemberId: member, startsAt, endsAt });
       }
     }
     renderAll();
@@ -5334,13 +5820,16 @@ export function createCalendarioView(deps) {
     state.selection = null;
     state.manualOpen = false;
     state.manual = null;
+    state.manualRecurrence = null;
     state.draft = null;
     state.draftNote = '';
     state.draftFill = null;
     state.draftWrote = null;
+    state.draftCustomer = null;
     state.proposals = [];
     state.aiNote = '';
     state.bookingNote = '';
+    state.bookingNoteMissing = false;
     state.serviceError = '';
     state.customerPick = null;
     state.customerQuery = '';
@@ -5435,8 +5924,10 @@ export function createCalendarioView(deps) {
       change.addEventListener('click', () => {
         // Review #690 (P2): a search still pending never lands after the reset.
         cancelCustomerSearch();
-        // backlog:134f3ed7 — the reset is an edit: the missing-data note goes.
-        state.bookingNote = '';
+        // backlog:134f3ed7 + backlog:1e3393038b8b — the reset is an edit: it
+        // drops the customer, so a missing-data note stays for the repaint
+        // to recompute instead of going with the click.
+        if (!state.bookingNoteMissing) state.bookingNote = '';
         state.customerPick = null;
         state.customerQuery = '';
         state.customerItems = [];
@@ -5454,7 +5945,10 @@ export function createCalendarioView(deps) {
       placeholder: 'Cerca per nome…',
       value: state.customerQuery,
     });
-    const box = el(doc, 'div', { attrs: { 'data-role': 'customer-results' } });
+    const box = el(doc, 'div', {
+      className: 'cal-customer-results',
+      attrs: { 'data-role': 'customer-results' },
+    });
     const field = search.querySelector('input');
     if (field) {
       field.addEventListener('input', () => {
@@ -5682,6 +6176,140 @@ export function createCalendarioView(deps) {
     return select;
   }
 
+  /**
+   * backlog:0f2ae629e09b — the «Si ripete» choices of the manual form:
+   * «Non si ripete» first, then the options computed from the chosen day.
+   * The form paints from a YYYY-MM-DD Rome day, so the weekday and the
+   * month position come straight from that day. No regex literals here
+   * (backlog:b545aca18b8f: the pilot serves the /bo client through a pass
+   * that cuts `//`, so a literal holding it breaks the whole shell).
+   * @param {string} dayKey
+   */
+  function recurrenceChoiceLabels(dayKey) {
+    const weekdays = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
+    const raw = String(dayKey ?? '');
+    const parts = raw.split('-');
+    const year = Number(parts[0]);
+    const month = Number(parts[1]);
+    const date = Number(parts[2]);
+    const ok = parts.length === 3 && raw.length === 10
+      && Number.isSafeInteger(year) && Number.isSafeInteger(month) && Number.isSafeInteger(date)
+      && month >= 1 && month <= 12 && date >= 1 && date <= 31
+      && !Number.isNaN(Date.parse(`${raw}T12:00:00Z`));
+    if (!ok) {
+      return [
+        { value: 'none', label: 'Non si ripete' },
+        { value: 'daily', label: 'Ogni giorno' },
+        { value: 'weekly', label: 'Ogni settimana' },
+        { value: 'monthly', label: 'Ogni mese' },
+      ];
+    }
+    const weekday = new Date(Date.UTC(year, month - 1, date)).getUTCDay();
+    const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+    const nth = Math.floor((date - 1 - ((weekday - firstWeekday + 7) % 7)) / 7) + 1;
+    return [
+      { value: 'none', label: 'Non si ripete' },
+      { value: 'daily', label: 'Ogni giorno' },
+      { value: 'weekly', label: `Ogni settimana di ${weekdays[weekday]}` },
+      { value: 'monthly', label: `Ogni mese il ${nth}° ${weekdays[weekday]}` },
+    ];
+  }
+
+  /**
+   * backlog:0f2ae629e09b — how many appointments one honest click books.
+   * DECISION (to be confirmed): the manual form has no end picker yet (the
+   * count/until control is a follow-up), so every series the form sends
+   * ends after 12 occurrences — bounded, and the row below «Si ripete»
+   * says so. The server refuses an open-ended rule naming `recurrence`.
+   */
+  const MANUAL_RECURRENCE_DEFAULT_COUNT = 12;
+  /**
+   * backlog:0f2ae629e09b — the recurrence rule the manual form will book.
+   * Null is «Non si ripete»; anything else is the validated kind plus its
+   * end, so the claim can never fan out to hundreds of rows. With a
+   * linked Google Calendar the form never sends a series.
+   */
+  function recurrenceRuleFromState() {
+    // ARBITRATO 17/11 (backlog:0f2ae629e09b): con Google Calendar collegato
+    // la serie non si conferma — il form non ne manda mai una.
+    // Fail-closed (review giro 2): la serie parte solo quando il profilo
+    // dice esplicitamente che il calendario NON è collegato; con stato
+    // ignoto (profilo ancora in lettura o illeggibile) non parte mai.
+    if (state.calendar?.connected !== false) return null;
+    const rec = state.manualRecurrence;
+    if (rec === null || rec === undefined || typeof rec !== 'object') return null;
+    const kind = String(rec.kind ?? 'none');
+    if (kind === '' || kind === 'none') return null;
+    return { kind, count: MANUAL_RECURRENCE_DEFAULT_COUNT };
+  }
+
+  /**
+   * backlog:0f2ae629e09b — the «Si ripete» row of the manual form: the
+   * four choices with the labels computed from the chosen day.
+   * @param {any} form
+   */
+  function renderRecurrenceChoice(form) {
+    const rec = state.manualRecurrence !== null && typeof state.manualRecurrence === 'object'
+      ? state.manualRecurrence : { kind: 'none' };
+    const dayKey = String(state.manual?.date ?? '');
+    const wrap = uiSelect(doc, {
+      name: 'recurrence', value: String(rec.kind ?? 'none'), options: recurrenceChoiceLabels(dayKey),
+    });
+    const select = wrap.querySelector('select') ?? wrap;
+    // Explicit: the fake DOM in tests has no first-option default, and the
+    // claim reads this node — the painted choice and the node agree.
+    select.value = String(rec.kind ?? 'none');
+    const trackKind = () => {
+      state.manualRecurrence = { kind: String(select.value ?? 'none') };
+      state.manualTyped.add('recurrence');
+      if (!state.bookingNoteMissing) state.bookingNote = '';
+      renderAll();
+    };
+    select.addEventListener('input', trackKind);
+    select.addEventListener('change', trackKind);
+    form.appendChild(fieldBox('Si ripete', wrap, { wide: true }));
+    // The labels follow the chosen day: a day picked after the choice
+    // renames «Ogni settimana di …» in place, without losing the choice.
+    // Registered before the fail-closed return below so the dated labels
+    // keep following the day even while the choice is disabled.
+    const dayInput = form.querySelector?.('input[name="date"]') ?? null;
+    if (dayInput && typeof dayInput.addEventListener === 'function') {
+      dayInput.addEventListener('input', () => {
+        const labels = recurrenceChoiceLabels(String(dayInput.value ?? ''));
+        const options = select.findAll ? select.findAll('option') : [...(select.childNodes ?? [])].filter((node) => node.tagName === 'OPTION');
+        for (const option of options) {
+          const hit = labels.find((entry) => entry.value === option.getAttribute('value'));
+          if (hit) option.textContent = hit.label;
+        }
+      });
+    }
+    // ARBITRATO 17/11 (backlog:0f2ae629e09b): con Google Calendar collegato
+    // le ricorrenze arrivano presto — «Si ripete» resta su «Non si ripete»
+    // e disattivato, con la riga che dice perché. Fail-closed (review giro
+    // 2): finché il profilo non dice esplicitamente che il calendario non
+    // è collegato, la scelta resta disattivata.
+    if (state.calendar?.connected !== false) {
+      state.manualRecurrence = { kind: 'none' };
+      select.value = 'none';
+      select.setAttribute('disabled', 'disabled');
+      const note = el(doc, 'div', { attrs: { 'data-role': 'recurrence-linked-note' } });
+      note.textContent = state.calendar?.connected === true
+        ? 'Con Google Calendar collegato le ricorrenze arrivano presto: per ora un appuntamento alla volta.'
+        : 'Le ricorrenze si attivano quando il profilo conferma che Google Calendar non è collegato.';
+      form.appendChild(note);
+      return select;
+    }
+    // backlog:0f2ae629e09b — the end one click books is painted, not just
+    // sent: the operator sees how many appointments «Si ripete» creates
+    // before pressing Conferma. No end picker yet (follow-up).
+    if (String(select.value ?? 'none') !== 'none') {
+      const endNote = el(doc, 'div', { attrs: { 'data-role': 'recurrence-end-note' } });
+      endNote.textContent = 'La serie crea ' + String(MANUAL_RECURRENCE_DEFAULT_COUNT) + ' appuntamenti.';
+      form.appendChild(endNote);
+    }
+    return select;
+  }
+
   function renderManual() {
     // Closed until «Nuovo appuntamento → Compila manualmente» (prototype): the
     // form stays in the DOM inside its hidden popover, so a draft can still
@@ -5732,6 +6360,36 @@ export function createCalendarioView(deps) {
       ['locationUrl', 'text', 'Link riunione', 'Solo se Online: https://…'],
       ['notes', 'text', 'Note', 'Facoltative'],
     ];
+    // backlog:1e3393038b8b — the grid block follows the edited end time: a
+    // form opened from a slot pick keeps its block on the picked day,
+    // resized in place as Inizio/Fine change. No re-render here — it would
+    // drop focus from the field being typed — and no cross-day move: a new
+    // day keeps the pick where it was until the operator re-picks.
+    const followManualPick = () => {
+      if (!state.selection) return;
+      const day = String(inputs.date?.value ?? '');
+      if (day !== state.selection.key) return;
+      const toMin = (text) => {
+        const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(text ?? ''));
+        if (!match) return null;
+        return Number(match[1]) * 60 + Number(match[2]);
+      };
+      const start = toMin(inputs.start?.value);
+      const end = toMin(inputs.end?.value);
+      if (start === null || end === null || end <= start) return;
+      state.selection = { ...state.selection, start, end };
+      const pick = mount.querySelector?.('[data-role="slot-pick"]');
+      if (pick) {
+        if (slotPickOverlapsGrid(start, end)) {
+          pick.setAttribute('style', slotPickStyle(start, end));
+          pick.removeAttribute('hidden');
+        } else {
+          pick.removeAttribute('style');
+          pick.setAttribute('hidden', '');
+        }
+        pick.textContent = `${minutesLabel(start)}–${minutesLabel(end)}`;
+      }
+    };
     let linkBox = null;
     for (const [name, type, label, placeholder] of fields) {
       const input = el(doc, 'input', { attrs: { type, name, ...(placeholder !== '' ? { placeholder } : {}) } });
@@ -5740,10 +6398,14 @@ export function createCalendarioView(deps) {
       // track every keystroke live, so an unrelated re-render (week load,
       // slot search, phrase draft) never discards unsubmitted edits.
       if (state.manual?.[name] != null) input.value = String(state.manual[name]);
-      input.addEventListener('input', () => {
+      const tracksSlot = name === 'date' || name === 'start' || name === 'end';
+      const trackValue = () => {
         state.manual = { ...(state.manual ?? {}), [name]: String(input.value ?? '') };
         state.manualTyped.add(name);
-      });
+        if (tracksSlot) followManualPick();
+      };
+      input.addEventListener('input', trackValue);
+      if (tracksSlot) input.addEventListener('change', trackValue);
       inputs[name] = input;
       // Giorno, Luogo, Link and Note take the row; Inizio and Fine sit side
       // by side, so no date ever gets cut on the 340 px popover.
@@ -5751,6 +6413,35 @@ export function createCalendarioView(deps) {
       if (name === 'locationUrl') linkBox = box;
       form.appendChild(box);
     }
+    // backlog:0f2ae629e09b — «Si ripete» rides below the day and times, so
+    // its labels are computed from the chosen day (see above).
+    renderRecurrenceChoice(form);
+    // Team visibility (backlog:9aa5c073), like Google Calendar: «Predefinita
+    // / Pubblico / Privato». Predefinita is the team default (everyone
+    // reads everything); Privato reads as «Occupato» for everyone but the
+    // creator and the administrators. The select owns the claim value, like
+    // the service menu: the claim reads the live node, never a copy.
+    const visibilityWrap = uiSelect(doc, {
+      name: 'visibility',
+      value: 'default',
+      options: [
+        { value: 'default', label: 'Predefinita' },
+        { value: 'public', label: 'Pubblico' },
+        { value: 'private', label: 'Privato' },
+      ],
+    });
+    const visibilitySelect = visibilityWrap.querySelector('select') ?? visibilityWrap;
+    if (typeof state.manual?.visibility === 'string' && state.manual.visibility !== '') {
+      visibilitySelect.value = state.manual.visibility;
+    }
+    const trackVisibility = () => {
+      state.manual = { ...(state.manual ?? {}), visibility: String(visibilitySelect.value ?? '') };
+      state.manualTyped.add('visibility');
+    };
+    visibilitySelect.addEventListener('input', trackVisibility);
+    visibilitySelect.addEventListener('change', trackVisibility);
+    form.appendChild(fieldBox('Visibilità', visibilityWrap, { wide: true }));
+    inputs.visibility = visibilitySelect;
     // Restyle 19/11 (ece111d80305, regola AI-native: meno campi): «Link
     // riunione» shows only when the place says Online, or a link is
     // already there — an in-person booking never sees an empty extra field.
@@ -5766,16 +6457,22 @@ export function createCalendarioView(deps) {
     // Live nodes for the slot Conferma: it books the claim the operator
     // sees, not a stale snapshot.
     state.manualNodes = inputs;
-    // backlog:134f3ed7 — a missing-data note never outlives the edit that
-    // fixes it: every keystroke in the form clears it live, like the
-    // service refusal under its field.
-    const clearBookingNote = () => {
-      state.bookingNote = '';
-      bookingNoteNode.textContent = '';
+    // backlog:134f3ed7 + backlog:1e3393038b8b — a missing-data note never
+    // outlives the edit that fixes the LAST datum, but no earlier one:
+    // every keystroke recomputes it from the live fields, so it stays —
+    // naming what is still missing — until nothing is. Other notes keep
+    // the old rule: any edit clears them at once.
+    const bookingNoteNode = el(doc, 'p', { className: 'empty', text: state.bookingNote });
+    const refreshBookingNote = () => {
+      const missing = state.bookingNoteMissing ? missingManualFields(inputs) : [];
+      state.bookingNoteMissing = missing.length > 0;
+      state.bookingNote = state.bookingNoteMissing ? missingNoteText(missing) : '';
+      bookingNoteNode.textContent = state.bookingNote;
+      if (!state.bookingNote) bookingNoteNode.setAttribute('hidden', 'hidden');
     };
     for (const node of Object.values(inputs)) {
-      node?.addEventListener?.('input', clearBookingNote);
-      node?.addEventListener?.('change', clearBookingNote);
+      node?.addEventListener?.('input', refreshBookingNote);
+      node?.addEventListener?.('change', refreshBookingNote);
     }
     // state.manualFirst is the customer search field (or the «Cambia
     // cliente» button over an existing pick), set by renderCustomerPick
@@ -5871,7 +6568,10 @@ export function createCalendarioView(deps) {
     form.appendChild(propose);
     form.appendChild(confirm);
     panel.appendChild(form);
-    const bookingNoteNode = el(doc, 'p', { className: 'empty', text: state.bookingNote });
+    // backlog:1e3393038b8b — a repaint recomputes a live missing-data note
+    // from the fields on screen, so picks, resets and re-renders name what
+    // is still missing instead of keeping a stale list or dropping it.
+    if (state.bookingNoteMissing) refreshBookingNote();
     if (state.bookingNote) panel.appendChild(bookingNoteNode);
     return panel;
   }
@@ -5911,6 +6611,10 @@ export function createCalendarioView(deps) {
         startsAt,
         endsAt,
         notes: read('notes') === '' ? null : read('notes'),
+        // backlog:0f2ae629e09b — «Non si ripete» is null; anything else is
+        // the validated rule the series books.
+        recurrence: recurrenceRuleFromState(),
+        visibility: read('visibility'),
         location: read('location') === '' ? null : read('location'),
         locationUrl: read('locationUrl') === '' ? null : read('locationUrl'),
       }),
@@ -5974,9 +6678,21 @@ export function createCalendarioView(deps) {
   }
 
   /**
-   * Required manual fields of the live form nodes, checked before any
-   * request: empty ones are named in Italian next to the form, and nothing
-   * is sent until the operator fills them (backlog:9046f940).
+   * backlog:1e3393038b8b — the missing-data panel note for the live field
+   * list, naming what is still empty. One function, both writers: the
+   * submit refusal and every later recompute, so the note never goes stale.
+   * @param {Array<string>} missing
+   */
+  function missingNoteText(missing) {
+    const message = `Mancano dei dati: ${missing.join(', ')}.`;
+    return state.servicesMode === 'failed' && missing.includes('servizio')
+      ? `${message} I servizi prenotabili non si sono potuti leggere: riprova tra poco, nessuna prenotazione parte senza.`
+      : `${message} Compilali prima di confermare.`;
+  }
+  /**
+   * Required manual fields of the live form nodes, checked before sending a
+   * booking request (backlog:9046f940).
+   * @param {any} inputs
    */
   function missingManualFields(inputs) {
     return missingBookingFields(
@@ -6049,12 +6765,12 @@ export function createCalendarioView(deps) {
     state.serviceError = '';
     const missing = missingManualFields(inputs);
     if (missing.length > 0) {
-      state.bookingNote = state.servicesMode === 'failed' && missing.includes('servizio')
-        ? 'I servizi prenotabili non si sono potuti leggere: riprova tra poco, nessuna prenotazione parte senza.'
-        : `Mancano dei dati: ${missing.join(', ')}. Compilali prima di confermare.`;
+      state.bookingNoteMissing = true;
+      state.bookingNote = missingNoteText(missing);
       renderAll();
       return;
     }
+    state.bookingNoteMissing = false;
     if (servicesBlockBooking(claim.serviceKey)) {
       state.bookingNote = state.servicesMode === 'failed'
         ? 'I servizi prenotabili non si sono potuti leggere: riprova tra poco, nessuna prenotazione parte senza.'
@@ -6117,8 +6833,25 @@ export function createCalendarioView(deps) {
         console.warn('bo-calendario booking refused:', String(error?.code ?? 'unknown'), `spaceId=${readSpace()}`);
         state.serviceError = calendarRefusalText(error) ?? '';
         state.bookingNote = 'Prenotazione non riuscita: scegli un servizio dal listino.';
+      } else if (String(error?.code ?? '') === 'APPOINTMENTS_SERIES_CALENDAR_PENDING') {
+        // backlog:0f2ae629e09b — la serie non si conferma con Google
+        // collegato: il server non ha scritto niente, la frase dice cosa fare.
+        state.bookingNote = calendarRefusalText(error) ?? 'Con Google Calendar collegato le ricorrenze arrivano presto.';
+      } else if (String(error?.code ?? '') === 'APPOINTMENTS_OVERLAP' && claim?.recurrence) {
+        // backlog:0f2ae629e09b — a series is checked occurrence by
+        // occurrence: the refusal names which one is busy, never a bare
+        // «riprova più tardi».
+        const details = error?.details ?? {};
+        const total = Number(details.occurrenceCount ?? 0);
+        const at = Number(details.occurrenceIndex ?? 0) + 1;
+        state.bookingNote = Number.isFinite(total) && total > 0
+          ? `L'occorrenza ${at} di ${total} è occupata per questa persona: scegli un altro orario o annulla l'appuntamento che la occupa, poi riprova.`
+          : 'Una delle occorrenze è occupata per questa persona: scegli un altro orario, poi riprova.';
       } else {
-        state.bookingNote = humanWriteError(error, {
+        // backlog:5ddc73c3ba6e — un rifiuto nominato (slot occupato,
+        // conflitto di riferimenti) parla italiano come negli spostamenti;
+        // solo l'ignoto resta sul generico.
+        state.bookingNote = calendarRefusalText(error) ?? humanWriteError(error, {
           failed: 'Prenotazione non riuscita. Riprova più tardi.',
           notComposed: 'Il calendario non è composto in questo spazio.',
         });
@@ -6150,6 +6883,7 @@ export function createCalendarioView(deps) {
       state.customerItems = [];
       state.customerError = null;
       state.customerPartial = false;
+      state.draftCustomer = null;
       state.customerPick = null;
       // Review #805 giro 2: space B has its own bookable list — never
       // book or block with space A's.
@@ -6169,17 +6903,20 @@ export function createCalendarioView(deps) {
       state.selection = null;
       state.manualOpen = false;
       state.manual = null;
+      state.manualRecurrence = null;
       // backlog:134f3ed7 (review giro 1 P2) — like markBooked(): leaving
       // and returning drops the typed marks too, never a stale «written».
       state.manualTyped.clear();
       state.draftFill = null;
       state.draftWrote = null;
+      state.draftCustomer = null;
       state.customerPick = null;
       state.customerQuery = '';
       state.customerItems = [];
       state.customerError = null;
       state.customerPartial = false;
       state.bookingNote = '';
+      state.bookingNoteMissing = false;
       state.serviceError = '';
       state.confirmed = null;
       state.selectedId = null;
@@ -6250,7 +6987,8 @@ export function createCalendarioView(deps) {
  * @param {{spaceId: unknown, customer: {resource?: unknown, id?: unknown} | null | undefined,
  *   teamMemberId: string, serviceKey: string, priceCents: number | null,
  *   startsAt: string | null, endsAt: string | null, notes?: string | null,
- *   location?: string | null, locationUrl?: string | null}} input
+ *   visibility?: string, location?: string | null, locationUrl?: string | null,
+ *   recurrence?: { kind: string } | null}} input
  */
 export function bookingClaim(input) {
   const id = typeof input.customer?.id === 'string' ? input.customer.id : '';
@@ -6274,6 +7012,13 @@ export function bookingClaim(input) {
     startsAt: input.startsAt,
     endsAt: input.endsAt,
     notes: input.notes ?? null,
+    // backlog:0f2ae629e09b — «Non si ripete» rides null; a series rides
+    // the validated rule the server expands.
+    recurrence: input.recurrence ?? null,
+    // Team visibility (backlog:9aa5c073): the live select value, or absent
+    // when the form never painted one — the server reads absent as the team
+    // default and refuses anything outside default/public/private.
+    visibility: input.visibility === '' || input.visibility == null ? undefined : input.visibility,
     ...(location === null ? {} : { location }),
     ...(locationUrl === null ? {} : { locationUrl }),
     sourceKey: member !== '' && input.startsAt

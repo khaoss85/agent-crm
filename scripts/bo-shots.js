@@ -930,6 +930,7 @@ import { buildShellNav } from './admin-shell.js';
 const TASKS = ${JSON.stringify(DEMO_TASKS)};
 const APPOINTMENTS = ${JSON.stringify(DEMO_APPOINTMENTS)};
 const MESSAGES = ${JSON.stringify(DEMO_MESSAGES)};
+const ACTIVITY = ${JSON.stringify(DEMO_SYNC_ACTIVITY)};
 const seenChannelReads = [];
 const client = {
   async request(path, options = {}) {
@@ -949,6 +950,7 @@ const client = {
       seenChannelReads.push(path);
       return { items: [] };
     }
+    if (path.startsWith('/api/connectors/activity?spaceId=locale&')) return ACTIVITY;
     if (path.startsWith('/api/modules/interaction-message/records')) return { items: MESSAGES };
     if (path.startsWith('/api/modules/interaction-call/records')) return { items: [] };
     throw new Error('unexpected read: ' + path);
@@ -973,7 +975,7 @@ const oggiTitles = [...document.querySelectorAll('#view-module .bo-oggi-title')]
 document.getElementById('probe').textContent = JSON.stringify({
   recap: oggiViewText.includes('Oggi hai 2 cose da fare e 2 appuntamenti'),
   tasks: oggiTitles.filter((title) => title === 'Richiama per il preventivo' || title === 'Prepara la call con i prezzi del pacchetto').length,
-  strip: oggiViewText.includes('di 9 collegati'),
+  strip: oggiViewText.includes('1 di 11 collegati'),
   channelsError: oggiViewText.includes('non si sono potuti leggere'),
   unscoped: seenChannelReads.filter((read) => !String(read).includes('filter.spaceId')).length,
 });
@@ -1392,7 +1394,8 @@ const storage = { getItem: () => 'locale', setItem: () => {}, removeItem: () => 
 const view = createSyncView({ doc: document, mount: document.getElementById('view-module'), client, storage, navigate: () => {}, toast: () => {} });
 await view.render();
 document.getElementById('probe').textContent = JSON.stringify({
-  ok: document.getElementById('view-module').textContent.includes('Tutto sincronizzato'),
+  ok: document.getElementById('view-module').textContent.includes('Tutto sincronizzato')
+    && document.querySelector('.bo-sync-count')?.textContent === '1 di 11 collegati',
 });
 document.title = 'stato-sync-ready';`;
     case 'spazi-accessi': return `
@@ -2007,7 +2010,7 @@ export function assertProbe(name, probe) {
     case 'oggi': {
       if (probe.recap !== true) throw new Error('oggi: the probe shows no appointments recap');
       if (probe.tasks !== 2) throw new Error(`oggi: the probe lists ${String(probe.tasks)} tasks, expected 2`);
-      if (probe.strip !== true) throw new Error('oggi: the probe shows no channel strip (expected «N di 9 collegati»)');
+      if (probe.strip !== true) throw new Error('oggi: the probe shows no channel strip (expected «1 di 11 collegati» from the Stato sync fixture)');
       if (probe.channelsError !== false) throw new Error('oggi: the probe shows a channel read failure');
       if (probe.unscoped !== 0) throw new Error(`oggi: the probe lists ${String(probe.unscoped)} channel-connection reads without filter.spaceId, expected 0`);
       return;
@@ -2110,7 +2113,7 @@ export function assertProbe(name, probe) {
       return;
     }
     case 'stato-sync': {
-      if (probe.ok !== true) throw new Error('stato-sync: the probe shows no healthy sync state');
+      if (probe.ok !== true) throw new Error('stato-sync: expected a healthy sync state with the same count as the Oggi fixture');
       return;
     }
     case 'agenti': {

@@ -103,9 +103,10 @@ const flush = async (rounds = 10) => {
 };
 
 async function open(options = {}) {
-  const { dictate, ...clientOptions } = options;
+  const { dictate, recognition, ...clientOptions } = options;
   const client = fakeClient(clientOptions);
   const doc = createFakeDocument();
+  if (recognition) doc.defaultView = { SpeechRecognition: recognition };
   const mount = createMount();
   const toasts = [];
   const view = createCustomerCardView({
@@ -414,4 +415,95 @@ test('verifica Mac 19/11: only the written parts of the draft land in the note',
   const saved = client.writes.find((write) => write.path === '/api/customer-hub/notes');
   assert.ok(saved, 'the note is written');
   assert.equal(saved.body.body, 'Riassunto: Vuole provare prima di Natale.', 'no empty «Decisioni:» or «Prossimi passi:»');
+});
+
+// Voce 8f1dbd7a3c5e (pannello «Detta nota vocale»): con il permesso del
+// microfono non concesso il pannello non dice solo «Dettato fermo» — dice
+// che il microfono è bloccato e come andare avanti (abilitarlo o scrivere
+// il testo). Il testo sulla privacy dell'audio è vero per il motore usato
+// (Web Speech API: il browser sceglie dove elaborare l'audio).
+test('8f1dbd7a3c5e: a denied microphone says it is blocked and how to go on, never just «Dettato fermo»', async () => {
+  const hooksLog = [];
+  const { mount } = await open({ dictate: stubDictate(hooksLog) });
+  await openPanel(mount);
+  byAction(mount, 'dictate-start').listeners.click[0]();
+  await flush();
+  const hooks = hooksLog.find((entry) => typeof entry.onText === 'function');
+  assert.ok(hooks, 'dictation starts with text and end hooks');
+  hooks.onError('denied');
+  hooks.onEnd();
+  await flush();
+  assert.ok(mount.textContent.includes('Il microfono è bloccato'), 'the panel names the blocked microphone');
+  assert.ok(
+    mount.textContent.includes('oppure scrivi qui sotto'),
+    'the panel says how to go on: enable it or type',
+  );
+  assert.ok(!mount.textContent.includes('Dettato fermo'), 'no bare stopped message on a denied microphone');
+});
+
+test('8f1dbd7a3c5e: no microphone hardware says to type instead', async () => {
+  const hooksLog = [];
+  const { mount } = await open({ dictate: stubDictate(hooksLog) });
+  await openPanel(mount);
+  byAction(mount, 'dictate-start').listeners.click[0]();
+  await flush();
+  const hooks = hooksLog.find((entry) => typeof entry.onText === 'function');
+  assert.ok(hooks, 'dictation starts with text and end hooks');
+  hooks.onError('unavailable');
+  hooks.onEnd();
+  await flush();
+  assert.ok(
+    mount.textContent.includes('Nessun microfono disponibile: scrivi qui sotto.'),
+    'the panel names the missing microphone and the typed fallback',
+  );
+});
+
+test('8f1dbd7a3c5e: the privacy notice explains local and remote browser transcription', async () => {
+  const { mount } = await open({ dictate: stubDictate([]) });
+  await openPanel(mount);
+  assert.equal(
+    mount.querySelector('.bo-voice-privacy')?.textContent,
+    'Il browser trascrive l’audio sul dispositivo oppure può inviarlo a un servizio di trascrizione online.',
+  );
+});
+
+test('8f1dbd7a3c5e: a blocked recognition service offers typing without blaming the microphone', async () => {
+  let captured;
+  class FakeRecognition {
+    constructor() { captured = this; }
+    start() {}
+  }
+  const { mount } = await open({ recognition: FakeRecognition });
+  await openPanel(mount);
+  byAction(mount, 'dictate-start').listeners.click[0]();
+  captured.onerror({ error: 'service-not-allowed' });
+  captured.onend();
+  assert.equal(
+    mount.querySelector('.bo-voice-state')?.textContent,
+    'Il browser ha bloccato il servizio di dettatura: scrivi qui sotto.',
+  );
+  assert.equal(byAction(mount, 'dictate-start').textContent, 'Detta');
+});
+
+test('8f1dbd7a3c5e: device dictation maps recognition errors to denied and unavailable', () => {
+  const errors = [];
+  const ended = [];
+  let captured = null;
+  class FakeRecognition {
+    constructor() { captured = this; }
+    start() {}
+    stop() {}
+  }
+  const docNode = { defaultView: { SpeechRecognition: FakeRecognition, webkitSpeechRecognition: null } };
+  const handle = defaultDeviceDictate(docNode, {
+    onError: (kind) => errors.push(kind),
+    onEnd: () => ended.push(true),
+  });
+  assert.ok(handle && typeof handle.stop === 'function', 'recognition starts where the browser offers it');
+  captured.onerror({ error: 'not-allowed' });
+  captured.onerror({ error: 'audio-capture' });
+  captured.onerror({ error: 'no-speech' });
+  assert.deepEqual(errors, ['denied', 'unavailable'], 'only a refused or missing microphone reports a kind');
+  assert.deepEqual(ended, [true, true, true], 'every recognition error still ends the dictation');
+  handle.stop();
 });

@@ -14,6 +14,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { enforceAdminWriteGate } from './helpers/admin-strict-client.js';
+import { CONNECTOR_CATALOG, directionOf } from '../apps/admin/public/admin-connectors.js';
+import { detailSections } from '../apps/admin/public/admin-connector-detail.js';
 import { createSyncView, syncChannelTable } from '../apps/admin/public/admin-sync.js';
 import { createFakeDocument, createMount } from './helpers/fake-dom.js';
 
@@ -69,7 +71,7 @@ test('6d0df351: Stato sync parla come Connettori (scritta, TG/↔, conteggio sul
   assert.equal(telegram.direction, '↔ bidirezionale', 'stessa direzione di Connettori');
   const sms = rows.find((row) => row.channel === 'sms');
   assert.ok(sms, 'SMS compare in tabella');
-  assert.equal(sms.mark, 'S', 'stessa sigla di Connettori');
+  assert.equal(sms.mark, 'SMS', 'stessa sigla di Connettori (backlog:58f27bf6e757)');
 
   const doc = createFakeDocument();
   const mount = createMount();
@@ -87,6 +89,46 @@ test('6d0df351: Stato sync parla come Connettori (scritta, TG/↔, conteggio sul
   assert.ok(!text.includes('non collegato'), 'mai «non collegato» in tabella');
   assert.ok(text.includes('Non ancora disponibile'), 'le righe senza collegamento dicono «Non ancora disponibile»');
   assert.ok(text.includes(`2 di ${rows.length} collegati`), `il conteggio usa le righe mostrate (${rows.length})`);
+});
+
+test('58f27bf6e757: SMS paints a unique mark and the direction declared in Connettori', async () => {
+  const connection = entryOf({
+    connectionKey: '6da58cd7-8f20-4a28-8165-97fb78c979cd',
+    channel: 'sms',
+    direction: 'both',
+  });
+  const entry = CONNECTOR_CATALOG.find((row) => row.channel === 'sms');
+  assert.ok(entry);
+  const detail = detailSections({ entry, connection });
+  const mount = createMount();
+  await createSyncView({
+    doc: createFakeDocument(),
+    mount,
+    client: fakeClient({ activity: activityOf({ connections: [connection] }) }),
+    storage: { getItem: () => 'prova', setItem: () => {}, removeItem: () => {} },
+    navigate: () => {},
+    toast: () => {},
+  }).render();
+  await flush();
+
+  const sms = mount.findAll('tr').find((row) => row.findAll('strong').some((node) => node.textContent === 'SMS'));
+  assert.ok(sms, 'the bound SMS row is visible');
+  const tiles = mount.findAll('span').filter((node) => node.getAttribute('class')?.startsWith('bo-sync-tile '));
+  assert.ok(tiles.some((node) => node.getAttribute('class')?.includes('bo-tile-stripe')));
+  assert.equal(new Set(tiles.map((node) => node.textContent)).size, tiles.length, 'painted marks are unique');
+  assert.equal(sms.findAll('span').find((node) => node.getAttribute('class')?.includes('bo-tile-sms'))?.textContent, 'SMS');
+
+  assert.equal(directionOf('sms'), null);
+  assert.ok(detail.dettagliTecnici.lines.some((line) => line.startsWith('Direzione: non dichiarata')));
+  assert.equal(sms.findAll('span').find((node) => node.getAttribute('class') === 'bo-sync-dir')?.textContent, '—');
+});
+
+test('58f27bf6e757: SMS detail copy does not promise sends absent from the matrix', () => {
+  const entry = CONNECTOR_CATALOG.find((row) => row.channel === 'sms');
+  assert.ok(entry);
+  const detail = detailSections({ entry, connection: null });
+  assert.match(detail.cosaEntra.lines.join(' '), /Nuovi SMS/);
+  assert.doesNotMatch(detail.cosaEntra.lines.join(' '), /in uscita|bidirezionale/i);
 });
 
 test('6d0df351/P2 review #1010: un osservatore vede «Da collegare» dove si puo, «Non ancora disponibile» solo dove non si puo', async () => {

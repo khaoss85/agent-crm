@@ -102,6 +102,7 @@ function callableSpendGuard(candidate) {
  *   matchPolicy?: any,
  *   config?: Record<string, string>,
  *   phraseAdapter?: any,
+ *   fitScorer?: ((subject: { contact?: any, company?: any }, playbook: any) => unknown) | null,
  *   work?: { capabilities?: Array<any> },
  * }} [options]
  *   `work` is the composed work package definition — the same object the
@@ -133,6 +134,17 @@ export function createCustomerDataPackage(options = {}) {
     throw new AppError(
       'The customer-data package was composed with an interactions edge that is not '
       + 'the read-state functions { actorMemberId, countUnreadForSubject }',
+      { code: 'PACKAGE_DEPENDENCY_MISMATCH', status: 500 },
+    );
+  }
+  // backlog:e80c6aee42c5: the contact-fit scorer (the intelligence-owned
+  // pure function over the space playbook). A display column adds no
+  // requires edge, so it arrives as a plain option like `interactions`: a
+  // wrong shape refuses at composition, an absent one reads unavailable.
+  const fitScorer = options.fitScorer ?? null;
+  if (fitScorer !== null && typeof fitScorer !== 'function') {
+    throw new AppError(
+      'The customer-data package was composed with a fitScorer edge that is not a function',
       { code: 'PACKAGE_DEPENDENCY_MISMATCH', status: 500 },
     );
   }
@@ -171,7 +183,21 @@ export function createCustomerDataPackage(options = {}) {
     // declared surface (propose-field-from-question, fill-ai-field-values).
     // Version 7 (backlog:1adf95307b31): listCustomerRecords reads the
     // composed opportunity pipeline (pipelines option) so Pagato is won.
-    version: 7,
+    // Version 8 (backlog:91c92940274c): archive/restore/remove joins the
+    // surface (archivedAt/deletedAt in the row shape and every view filter,
+    // tombstone-safe sync match, no recreate of archived rows).
+    // Version 8 (backlog:d547f65e): unlinking a wrong merge writes one
+    // cronologia note per separated member through the declared work
+    // follow-up@1 edge, never into work's storage directly.
+    // Version 9 (backlog:b50c2f9d06a1): #1077 joined archive/restore/remove
+    // to the surface under the old version 8, so the package moves to 9
+    // with that surface; the match policy moves to version 2 with its
+    // archived/removed `unresolved` rule in the same commit.
+    // Version 10 (backlog:e80c6aee42c5): the contact-fit score joined the
+    // list surface (punteggio column, fit sort, spaceId-scored reads). The
+    // scorer arrives as the fitScorer composition option (review
+    // agent-crm#987 P1), never as an intelligence import.
+    version: 10,
     label: 'Customer Data Foundation',
     description:
       'Governed customer identity, import provenance and data quality: bounded imports with per-row receipts, external '
@@ -191,7 +217,7 @@ export function createCustomerDataPackage(options = {}) {
       createChannelSenderCapability({ config, policy }),
       createChannelOriginsCapability(config),
     ],
-    actions: buildCustomerDataActions(config),
+    actions: buildCustomerDataActions(config, { timelineNotes: offeredFollowUp }),
 
     // The match policy is a declared, fingerprinted definition (ADR-015), so a
     // changed rule is a changed fingerprint on every receipt it produced.
@@ -506,17 +532,17 @@ export function createCustomerDataPackage(options = {}) {
           { name: 'q', type: 'string', hint: 'Free-text search over name, email, company and phone. Channel words act as a channel filter.' },
           { name: 'canale', type: 'string', hint: 'Channel system, e.g. "whatsapp", or "all".' },
           { name: 'stato', type: 'string', hint: '"cliente", "contatto" or "all".' },
-          { name: 'sort', type: 'string', hint: 'One of recent, name, value, status.' },
+          { name: 'sort', type: 'string', hint: 'One of recent, name, value, status. Plus fit when a playbook is on file.' },
           { name: 'vista', type: 'string', hint: 'One of tutti, ricontattare-oggi, nuovi-lead, clienti-attivi, rinnovi-30-giorni, da-leggere.' },
           { name: 'page', type: 'integer', hint: '1-based page. Absent means 1.' },
           { name: 'pageSize', type: 'integer', hint: '10, 25 or 50. Absent means 10.' },
-          { name: 'spaceId', type: 'string', hint: 'Space for the AI budget signals. Absent means the budget column reads unavailable.' },
+          { name: 'spaceId', type: 'string', hint: 'Space for the AI budget signals and the contact-fit score. Absent means both read unavailable.' },
         ],
         create(runtime) {
           const operations = createCustomerDataOperations({
             database: runtime.database, modules: runtime.modules, events: runtime.events,
             config: runtime.config, core: runtime.core, policy, names,
-            interactions: readState, pipelines: runtime.pipelines ?? null,
+            interactions: readState, fitScorer, pipelines: runtime.pipelines ?? null,
           });
           return (request) => operations.listCustomerRecords(request);
         },

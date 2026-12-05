@@ -244,32 +244,38 @@ function managedAssignments(manifest, patch, references) {
  * for user modules, while the framework's own packages do.
  * @param {RecordServiceBase} service
  */
+// Trusted callers can pin a state observed earlier. A predicate miss
+// returns null and leaves neither an audit entry nor an update event.
 async function applyManagedImpl(service, id, patch, context = {}) {
   const manifest = service.manifest;
   await service.get(id);
   const { assignments, changes } = managedAssignments(manifest, patch, service.references);
+  const conditions = whereFor(manifest, context.ifMatches);
+  if (context.ifMatches !== undefined && (conditions.length === 0 || assignments.length === 0)) {
+    throw new ValidationError('A conditional managed update requires filters and a patch');
+  }
   if (assignments.length === 0) return service.get(id);
   assignments.push({ column: 'updated_at', value: nowIso() });
+  const statement = {
+    kind: 'update', table: manifest.table, values: assignments,
+    where: [{ column: 'id', op: 'eq', value: id }, ...conditions],
+  };
   const manifestName = manifest.name;
   const auditBase = { actor: context.actor, entityType: manifestName, entityId: id, data: changes };
   let updated;
   if (isSyncStorage(service.database)) {
     const api = service.database.storage.sync;
     updated = service.mutationSync(() => {
-      api.execute({
-        kind: 'update', table: manifest.table, values: assignments,
-        where: [{ column: 'id', op: 'eq', value: id }],
-      });
+      const result = api.execute(statement);
+      if (conditions.length > 0 && result.affectedRows === 0) return null;
       const current = service.get(id);
       service.audit.record({ ...auditBase, action: `${manifestName}.updated` });
       return current;
     });
   } else {
     updated = await service.mutationAsync(async (storage) => {
-      await storage.execute({
-        kind: 'update', table: manifest.table, values: assignments,
-        where: [{ column: 'id', op: 'eq', value: id }],
-      });
+      const result = await storage.execute(statement);
+      if (conditions.length > 0 && result.affectedRows === 0) return null;
       const row = await storage.maybeOne({
         kind: 'select', table: manifest.table, columns: '*',
         where: [{ column: 'id', op: 'eq', value: id }],
@@ -279,7 +285,7 @@ async function applyManagedImpl(service, id, patch, context = {}) {
       return mapRow(manifest, row);
     });
   }
-  await service.events.emit(`${manifestName}.updated`, updated);
+  if (updated !== null) await service.events.emit(`${manifestName}.updated`, updated);
   return updated;
 }
 
@@ -399,7 +405,7 @@ class ReadOnlyRecordService extends RecordServiceBase {
     return entity;
   }
 
-  /** @param {string} id @param {Record<string, unknown>} patch @param {{actor?: unknown}} [context] */
+  /** @param {string} id @param {Record<string, unknown>} patch @param {{actor?: unknown, ifMatches?: Record<string, unknown>}} [context] */
   async applyManaged(id, patch, context = {}) {
     return applyManagedImpl(this, id, patch, context);
   }
@@ -487,7 +493,7 @@ class WritableRecordService extends RecordServiceBase {
 
 /** Writable record with workflow-managed fields: adds the internal applyManaged path. */
 class ManagedRecordService extends WritableRecordService {
-  /** @param {string} id @param {Record<string, unknown>} patch @param {{actor?: unknown}} [context] */
+  /** @param {string} id @param {Record<string, unknown>} patch @param {{actor?: unknown, ifMatches?: Record<string, unknown>}} [context] */
   async applyManaged(id, patch, context = {}) {
     return applyManagedImpl(this, id, patch, context);
   }

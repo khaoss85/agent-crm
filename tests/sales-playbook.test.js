@@ -17,7 +17,7 @@ import { createAccordoApp } from '../packages/app/src/index.js';
 /**
  * Sales playbook tests (backlog:ad7e03ac): one playbook per space, read
  * and edited by the member; the AI proposes it from the member's
- * description (a site travels only beside it, never alone) and nothing
+ * description or a website and nothing
  * is saved until the member confirms; with the
  * AI off the member compiles it by hand and the rest works.
  */
@@ -127,7 +127,7 @@ test('the prompt carries the member source verbatim', () => {
   );
 });
 
-test('a description alone proposes, a website alone refuses', async () => {
+test('a description alone proposes without a website reader', async () => {
   const seen = {};
   const out = await proposeSalesPlaybook({
     complete: fakeComplete({ seen }),
@@ -139,20 +139,60 @@ test('a description alone proposes, a website alone refuses', async () => {
   assert.ok(seen.request);
   assert.throws(() => assertPlaybookProposalInput({}), ValidationError);
   assert.throws(() => assertPlaybookProposalInput({ website: '   ' }), ValidationError);
-  assert.throws(
-    () => assertPlaybookProposalInput({ website: 'https://x.example' }),
-    /member description/,
-    'no page fetch exists, so a bare URL grounds nothing',
-  );
+});
+
+test('a website alone proposes from page text and saves only on confirmation', async (t) => {
+  const service = appFor(t);
+  const seen = {};
+  const website = 'https://prestigroup.example.it/';
+  const actor = { type: 'user', id: 'usr_01JDT6A8J0KRB4N8HPFJEF8T0V' };
+  const spaceId = 'spc_01JDT6A8J0KRB4N8HPFJEF8T0W';
+  const out = await proposeSalesPlaybook({
+    complete: fakeComplete({ seen }),
+    actor,
+    spaceId,
+    website,
+    readWebsite: async (url) => {
+      assert.equal(url, website);
+      return 'Presti Group offre personal training.';
+    },
+  });
+  const prompt = seen.request.messages.find((entry) => entry.role === 'user').content;
+  assert.ok(prompt.includes(website));
+  assert.ok(prompt.includes('Presti Group offre personal training.'));
+  assert.equal(service.getBySpace(spaceId), null);
+  await service.savePlaybook(spaceId, out, { actor });
+  assert.equal(service.getBySpace(spaceId).companyName, 'Presti Group');
+});
+
+test('a bare URL without readable page text never reaches completion', async () => {
+  const seen = {};
+  const input = {
+    complete: fakeComplete({ seen }),
+    spaceId: 'presti',
+    actor: ACTOR,
+    website: 'https://x.example',
+  };
+  await assert.rejects(proposeSalesPlaybook(input), /website reader/);
   await assert.rejects(
-    proposeSalesPlaybook({
-      complete: fakeComplete(),
-      spaceId: 'presti',
-      actor: ACTOR,
-      website: 'https://x.example',
-    }),
-    ValidationError,
+    proposeSalesPlaybook({ ...input, readWebsite: async () => '  ' }),
+    /website text must be non-empty/,
   );
+  const readError = new Error('website unavailable');
+  await assert.rejects(proposeSalesPlaybook({
+    ...input,
+    readWebsite: async () => { throw readError; },
+  }), (error) => error === readError);
+  assert.equal(seen.request, undefined);
+});
+
+test('only credential-free HTTP(S) websites reach the reader', async () => {
+  const readWebsite = async () => assert.fail('invalid URL reached the website reader');
+  for (const website of ['file:///etc/passwd', 'https://user:pass@x.example']) {
+    await assert.rejects(proposeSalesPlaybook({
+      complete: fakeComplete(), spaceId: 'presti', actor: ACTOR, website, readWebsite,
+    }), /HTTP\(S\) website URL without credentials/);
+  }
 });
 
 test('an unusable model answer refuses typed, never an empty playbook', () => {

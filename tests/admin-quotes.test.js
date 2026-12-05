@@ -64,14 +64,14 @@ function quote(overrides = {}) {
   };
 }
 
-function stubClient({ quoteRecord = quote(), lines = [], entries = [], versions = [], failAction, opportunityRecord, failOpportunity = false, opportunities = [], failOffers = false } = {}) {
+function stubClient({ quoteRecord = quote(), lines = [], entries = [], versions = [], components = [], failAction, opportunityRecord, failOpportunity = false, opportunities = [], failOffers = false, schema = SCHEMA } = {}) {
   const calls = [];
   return {
     calls,
     async request(path, options = {}) {
       enforceAdminWriteGate(path, options);
       calls.push({ path, method: options.method ?? 'GET', body: options.body });
-      if (path === '/api/schema') return SCHEMA;
+      if (path === '/api/schema') return schema;
       if (path.startsWith('/api/opportunities?')) {
         if (failOffers) throw Object.assign(new Error('Service Unavailable'), { status: 503 });
         return { items: opportunities };
@@ -88,6 +88,7 @@ function stubClient({ quoteRecord = quote(), lines = [], entries = [], versions 
       if (path.startsWith('/api/modules/quote/records/')) return quoteRecord;
       if (path.startsWith('/api/modules/quote-line/records')) return { items: lines };
       if (path.startsWith('/api/modules/offer/records')) return { items: entries };
+      if (path.startsWith('/api/modules/price-component/records')) return { items: components };
       if (path.startsWith('/api/modules/quote-version/records')) return { items: versions };
       if (path.startsWith('/api/modules/quote/records')) return { items: [quoteRecord] };
       if (path.startsWith('/api/modules/price-book/records')) return { items: [{ id: 'pb1', name: 'Standard EUR', currency: 'EUR', active: true }] };
@@ -203,6 +204,34 @@ test('submitting posts the selected policy version; a failure shows the server m
   assert.deepEqual(JSON.parse(post.body), { policy: 'standard-sales-discount', version: 1, expectedRevision: 3 });
   const error = mount.findAll('small').find((node) => (node.getAttribute('class') ?? '') === 'field-error');
   assert.match(error.textContent, /Stale draft revision/);
+});
+
+test('backlog:89166bcf2a84: with v1 and v2 of the same rule the send starts from v2', async () => {
+  const twoVersions = {
+    commercial: {
+      ...SCHEMA.commercial,
+      discountPolicies: [
+        { name: 'presti-sales-discount', version: 1, label: 'Sconto Presti', fingerprint: 'a'.repeat(64) },
+        { name: 'presti-sales-discount', version: 2, label: 'Sconto Presti', fingerprint: 'b'.repeat(64) },
+      ],
+    },
+  };
+  for (const schema of [twoVersions, {
+    commercial: { ...twoVersions.commercial, discountPolicies: [...twoVersions.commercial.discountPolicies].reverse() },
+  }]) {
+    const doc = createFakeDocument();
+    const mount = createMount();
+    const client = stubClient({ lines: [LINE], entries: [ENTRY], schema });
+    const view = createQuoteView({ doc, mount, client });
+    await view.renderQuoteDetail('q1');
+
+    const submitPanel = mount.findAll('div').find((node) => (node.getAttribute('class') ?? '') === 'quote-submit');
+    const select = submitPanel.findAll('select')[0];
+    assert.equal(select.value, 'presti-sales-discount@2', 'the menu starts from v2, in either list order');
+    await submitPanel.__submit();
+    const post = client.calls.find((call) => call.method === 'POST');
+    assert.deepEqual(JSON.parse(post.body), { policy: 'presti-sales-discount', version: 2, expectedRevision: 3 });
+  }
 });
 
 test('pending approval shows human decision controls; approved and rejected show their own', async () => {
@@ -815,6 +844,129 @@ test('b9b7912320f8: a flat-fee line reads «Quota fissa» with its quantity lock
   assert.ok(flat.textContent.includes('la quantità non cambia il prezzo'), 'the lock explains itself');
 });
 
+test('b9b7912320f8: the add-line panel locks quantity at 1 for a flat-fee offer', async () => {
+  const trialEntry = {
+    id: 'o9',
+    priceBookId: 'pb1',
+    logicalKey: 'fixture:offer:trial',
+    name: 'Lezione di prova',
+    currency: 'EUR',
+    componentCount: 1,
+    active: true,
+    quoteEligible: true,
+  };
+  const trialComponents = [
+    { id: 'pc9', offerId: 'o9', componentKey: 'trial', label: 'Lezione di prova', pricingModel: 'flat_fee', chargeType: 'one_time', tierCount: 0 },
+  ];
+  const client = stubClient({ lines: [], entries: [trialEntry, ENTRY], components: trialComponents });
+  const mount = createMount();
+  await createQuoteView({ doc: createFakeDocument(), mount, client }).renderQuoteDetail('q1');
+  const addPanel = mount.findAll('div').find((node) => (node.getAttribute('class') ?? '') === 'quote-add-line');
+  await addPanel.__flatSync;
+  assert.equal(addPanel.__entry.value, 'o9', 'the flat-fee offer is selected');
+  assert.equal(addPanel.__quantity.disabled, true, '«Aggiungi riga» offers no quantity for a flat fee');
+  assert.equal(addPanel.__quantity.value, '1', 'a flat fee stays at 1');
+  assert.ok(addPanel.textContent.includes('Quota fissa'), 'the lock explains itself');
+  // A hostile quantity typed into the locked field never leaves the panel.
+  addPanel.__quantity.value = '2';
+  await addPanel.__add();
+  const posts = client.calls.filter((call) => call.method === 'POST');
+  assert.equal(JSON.parse(posts[posts.length - 1].body).quantity, 1, 'the write keeps quantity 1');
+  // Back to a mixed offer: the quantity is editable again (the write above
+  // re-rendered the page, so the fresh panel is queried again).
+  const fresh = mount.findAll('div').find((node) => (node.getAttribute('class') ?? '') === 'quote-add-line');
+  fresh.__entry.value = 'o1';
+  fresh.__entry.dispatch('change');
+  await fresh.__flatSync;
+  assert.equal(fresh.__quantity.disabled, false, 'a mixed offer keeps its quantity');
+});
+
+test('b9b7912320f8: adding a line waits for the selected offer model (no stale flat flag)', async () => {
+  // VERIFIER_BACK repro: with a slow component read, switching to a flat-fee
+  // offer and adding at once sent the previous flag (quantity 5 on a flat
+  // fee). The write now awaits the in-flight model read.
+  const trialEntry = {
+    id: 'o9',
+    priceBookId: 'pb1',
+    logicalKey: 'fixture:offer:trial',
+    name: 'Lezione di prova',
+    currency: 'EUR',
+    componentCount: 1,
+    active: true,
+    quoteEligible: true,
+  };
+  const trialComponents = [
+    { id: 'pc9', offerId: 'o9', componentKey: 'trial', label: 'Lezione di prova', pricingModel: 'flat_fee', chargeType: 'one_time', tierCount: 0 },
+  ];
+  const releaseQueue = [];
+  const inner = stubClient({ lines: [], entries: [ENTRY, trialEntry], components: trialComponents });
+  const client = {
+    calls: inner.calls,
+    request(path, options = {}) {
+      if (path.startsWith('/api/modules/price-component/records')) {
+        return new Promise((resolve) => { releaseQueue.push(() => resolve(inner.request(path, options))); });
+      }
+      return inner.request(path, options);
+    },
+  };
+  const mount = createMount();
+  await createQuoteView({ doc: createFakeDocument(), mount, client }).renderQuoteDetail('q1');
+  const addPanel = mount.findAll('div').find((node) => (node.getAttribute('class') ?? '') === 'quote-add-line');
+  // The panel opens on the mixed offer; switch to the flat fee and add
+  // before either component read answers.
+  addPanel.__entry.value = 'o9';
+  addPanel.__entry.dispatch('change');
+  addPanel.__quantity.value = '5';
+  const adding = addPanel.__add();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  while (releaseQueue.length > 0) releaseQueue.shift()();
+  await adding;
+  const posts = client.calls.filter((call) => call.method === 'POST');
+  assert.ok(posts.length > 0, 'the line was sent');
+  assert.equal(JSON.parse(posts[0].body).quantity, 1, 'a flat fee is added with quantity 1 even when its read was still in flight');
+  assert.equal(JSON.parse(posts[0].body).offerId, 'o9', 'the selected offer is the one sent');
+});
+
+test('b9b7912320f8: a failed component read keeps the quantity editable and logs safe fields', async () => {
+  const trialEntry = {
+    id: 'o9',
+    priceBookId: 'pb1',
+    logicalKey: 'fixture:offer:trial',
+    name: 'Lezione di prova',
+    currency: 'EUR',
+    componentCount: 1,
+    active: true,
+    quoteEligible: true,
+  };
+  const inner = stubClient({ lines: [], entries: [trialEntry, ENTRY] });
+  const failure = Object.assign(new Error('boom'), { code: 'UPSTREAM', status: 503 });
+  const client = {
+    calls: inner.calls,
+    async request(path, options = {}) {
+      if (path.startsWith('/api/modules/price-component/records')) throw failure;
+      return inner.request(path, options);
+    },
+  };
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => { warnings.push(args); };
+  try {
+    const mount = createMount();
+    await createQuoteView({ doc: createFakeDocument(), mount, client }).renderQuoteDetail('q1');
+    const addPanel = mount.findAll('div').find((node) => (node.getAttribute('class') ?? '') === 'quote-add-line');
+    await addPanel.__flatSync;
+    assert.equal(addPanel.__quantity.disabled, false, 'a failed lookup never blocks adding the line');
+    const logged = warnings.find((args) => args[0] === '[bo] lettura fallita');
+    assert.ok(logged, 'the failure is logged');
+    assert.equal(logged[1]?.code, 'UPSTREAM', 'the log carries the error code');
+    assert.equal(logged[1]?.status, 503, 'the log carries the status');
+    assert.equal(logged[1]?.offerId, 'o9', 'the log carries the offer id');
+    assert.ok(!JSON.stringify(logged).includes('boom'), 'no error message that could carry personal data');
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
 test('d56122ee2844: the detail paints a skeleton at once and reads in parallel', async () => {
   const doc = createFakeDocument();
   const mount = createMount();
@@ -1060,4 +1212,39 @@ test('3234cc917e0a: the list link paints even without a customer to go back to',
   const list = mount.findAll('a').find((node) => (node.getAttribute('class') ?? '') === 'quote-list-link');
   assert.ok(list, 'the list link stays when back and offer links are missing');
   assert.equal(list.getAttribute('href'), '#/quotes');
+});
+
+// backlog:195568752d35 (verifica Mac 18/11, #/quotes/… sul live): the exit
+// row read «Apri l’offerta →Tutti i preventivi» — stuck together, purple and
+// underlined instead of green like the other links. The row paints the way
+// back, the offer and the list back to back (so the styles.css gap hooks
+// apply) with the shared accent top-link style.
+test('195568752d35: the detail exit row separates the offer and list links with the same style', async () => {
+  const mount = createMount();
+  const client = stubClient({
+    quoteRecord: quote({ status: 'approved', opportunityId: 'o1' }),
+    lines: [LINE],
+    entries: [ENTRY],
+    opportunityRecord: { id: 'o1', contactId: 'c1', contactName: 'Ada Rossi', name: 'Proposta esempio' },
+  });
+  await createQuoteView({ doc: createFakeDocument(), mount, client }).renderQuoteDetail('q1', { from: 'quotes' });
+  const links = mount.findAll('a');
+  const back = links.find((node) => (node.getAttribute('class') ?? '') === 'quote-back');
+  const offer = links.find((node) => node.getAttribute('data-action') === 'quote-open-offer');
+  const list = links.find((node) => (node.getAttribute('class') ?? '') === 'quote-list-link');
+  assert.ok(back && offer && list, 'the exit row names the way back, the offer and the list');
+  assert.equal(offer.getAttribute('class'), 'quote-offer-link', 'the offer link keeps its style hook');
+  assert.equal(offer.textContent, 'Apri l’offerta →', 'the offer link keeps its label');
+  assert.equal(list.textContent, 'Tutti i preventivi', 'the list link names the list');
+  assert.equal(back.nextSibling, offer, 'the offer follows the way back with no node between (the CSS gap applies)');
+  assert.equal(offer.nextSibling, list, 'the list follows the offer with no node between (the CSS gap applies)');
+  assert.match(list.getAttribute('class') ?? '', /^quote-(offer|list)-link$/, 'the list link shares the accent top-link style, never the browser default');
+
+  const noOffer = createMount();
+  await createQuoteView({ doc: createFakeDocument(), mount: noOffer, client: stubClient() }).renderQuoteDetail('q1', { from: 'quotes' });
+  const noOfferLinks = noOffer.findAll('a');
+  const noOfferBack = noOfferLinks.find((node) => (node.getAttribute('class') ?? '') === 'quote-back');
+  const noOfferList = noOfferLinks.find((node) => (node.getAttribute('class') ?? '') === 'quote-list-link');
+  assert.ok(noOfferBack && noOfferList, 'the exit row stays even when the offer is unreadable');
+  assert.equal(noOfferBack.nextSibling, noOfferList, 'the list still follows the way back with no node between');
 });

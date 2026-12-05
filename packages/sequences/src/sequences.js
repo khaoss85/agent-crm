@@ -344,6 +344,89 @@ export function sameSequenceStepContent(stored, checked) {
     && stored.templateVars === checked.templateVars;
 }
 
+/** @typedef {(key: {spaceId: string, connectionKey: string, channel: string, name: string, language: string}) => string | null} ReadTemplateBody */
+
+/**
+ * The planned messages of one enrollment for the approval proposal
+ * (backlog:d1f18fcedd12). The catalog supplies the fixed body, and positional
+ * placeholders receive the same base variables as the send path. The
+ * `personalize` hook may still rewrite those variables at send time.
+ * @param {any[]} orderedSteps
+ * @param {any} enrollment
+ * @param {number} [maxChars]
+ * @param {ReadTemplateBody | null} [readTemplateBody]
+ */
+export function plannedMessagesPreview(orderedSteps, enrollment, maxChars = 280, readTemplateBody = null) {
+  const steps = Array.isArray(orderedSteps) ? orderedSteps : [];
+  return steps
+    .filter((entry) => entry && Number.isInteger(entry.stepOrder))
+    .sort((a, b) => a.stepOrder - b.stepOrder)
+    .map((entry) => {
+      const body = readTemplateBody?.({
+        spaceId: enrollment.spaceId,
+        connectionKey: enrollment.connectionKey,
+        channel: entry.channel,
+        name: entry.templateName,
+        language: entry.templateLanguage,
+      });
+      const variables = personalizeVars(entry.templateVars, enrollment);
+      let missingVariable = false;
+      const rendered = typeof body === 'string' ? body.replace(/\{\{\s*(\d+)\s*\}\}/g, (slot, position) => {
+        const value = variables[Number(position) - 1];
+        if (typeof value === 'string') return value;
+        missingVariable = true;
+        return slot;
+      }).replace(/\s+/g, ' ').trim() : '';
+      let line = rendered && !missingVariable ? rendered
+        : `${entry.templateName} (${entry.templateLanguage}): anteprima non disponibile`;
+      if ((!rendered || missingVariable) && variables.length > 0) {
+        line += ` · parametri: ${JSON.stringify(variables)}`;
+      }
+      const shown = line.length > maxChars ? `${line.slice(0, maxChars)}…` : line;
+      return `${entry.stepOrder + 1}. ${shown}`;
+    });
+}
+
+/**
+ * The approval proposal summary for one enrollment's due step
+ * (backlog:d1f18fcedd12): the step waiting for a human ok, then every
+ * planned message of that person — before any send starts, the proposal
+ * shows the planned message bodies available in the template catalog.
+ * @param {any} enrollment
+ * @param {any} step
+ * @param {any[]} orderedSteps
+ * @param {string} [capNote]
+ * @param {ReadTemplateBody | null} [readTemplateBody]
+ */
+export function proposalSummary(enrollment, step, orderedSteps, capNote = '', readTemplateBody = null) {
+  const label = enrollment?.subjectLabel || enrollment?.subjectId || '?';
+  const lines = [
+    `Sequence step ${step.stepOrder + 1} for ${label} waits for send approval${capNote}.`,
+    `Planned messages for ${label}:`,
+    ...plannedMessagesPreview(orderedSteps, enrollment, 280, readTemplateBody),
+  ];
+  return lines.join('\n');
+}
+
+/**
+ * A stored send payload the sweep reuses: a non-empty array of strings, or
+ * null for missing, placeholder (`[]`, written before the first render) and
+ * malformed. A human-corrected waiting row carries a non-empty array, so it
+ * survives the approval instead of being recomputed away (backlog:d1f18fcedd12).
+ */
+export function parseStoredVariables(storedJson) {
+  if (typeof storedJson !== 'string' || storedJson === '') return null;
+  try {
+    const parsed = JSON.parse(storedJson);
+    if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((entry) => typeof entry === 'string')) {
+      return parsed;
+    }
+  } catch {
+    // Fall through to null: a malformed payload reproduces below.
+  }
+  return null;
+}
+
 /** Substitute `{{key}}` slots from the enrolled person's vars. Unknown slots stay empty, never undefined. */
 export function personalizeVars(templateVarsJson, enrollment) {
   let slots = [];
@@ -528,7 +611,7 @@ function addDaysMs(baseMs, days) {
  * recorded and the sweep stays green for every other due step.
  */
 export async function advanceSequences({
-  modules, queueTemplate, permissionGate, replyWindows, now, actor, personalize,
+  modules, queueTemplate, permissionGate, replyWindows, now, actor, personalize, readTemplateBody = null,
 }) {
   const timer = requireSequenceActor(actor ?? SEQUENCE_TIMER_ACTOR, 'Advancing sequences');
   if (typeof queueTemplate !== 'function') {
@@ -1117,6 +1200,7 @@ export async function advanceSequences({
             continue;
           }
           if (decided !== 'approved') {
+            const preview = proposalSummary(current, step, ordered, capNote, readTemplateBody);
             let proposed = null;
             let queueAllowedRacing = false;
             try {
@@ -1125,7 +1209,7 @@ export async function advanceSequences({
                 permission: SEQUENCE_SEND_PERMISSION,
                 actionKind: 'sequence-step-send',
                 actionKey: messageKey,
-                summary: `Sequence step ${step.stepOrder + 1} for ${current.subjectLabel || current.subjectId} waits for send approval${capNote}`,
+                summary: preview,
                 actor: timer,
               });
             } catch (error) {
@@ -1281,16 +1365,30 @@ export async function advanceSequences({
           } catch (error) {
             if (!isWinnerConflict(error)) throw error;
           }
-        } else if (stored[0].status === 'waiting-approval') {
-          // A human-approved waiting row still carries the placeholder
-          // payload: persist the computed variables before the first outbox
-          // claim, so a crash retry reuses them instead of recomputing.
-          const computed = await resolveSendVariables(step, current, null);
-          await sends.applyManaged(stored[0].id, {
-            variables: JSON.stringify(computed),
-          }, { actor: timer });
         }
-        const claim = (await sends.listWhere({ spaceId: current.spaceId, sourceKey: messageKey }))[0] ?? null;
+        const sendFilter = { spaceId: current.spaceId, sourceKey: messageKey };
+        let claim = (await sends.listWhere(sendFilter))[0] ?? null;
+        if (claim?.status === 'waiting-approval') {
+          // Freeze the approved payload before enqueue. A correction can
+          // land during personalization or between any two reads, so the
+          // state and placeholder must still match at the storage write.
+          const waiting = claim;
+          const ifWaiting = { status: 'waiting-approval' };
+          const queuedPatch = { status: 'queued', queuedAt: nowIso, decidedAt: nowIso };
+          if (parseStoredVariables(waiting.variables) === null) {
+            const computed = await resolveSendVariables(step, current, null);
+            claim = await sends.applyManaged(waiting.id, {
+              ...queuedPatch, variables: JSON.stringify(computed),
+            }, { actor: timer, ifMatches: { ...ifWaiting, variables: waiting.variables ?? null } });
+          } else {
+            claim = null;
+          }
+          // A successful correction changed the placeholder. Claim the
+          // waiting row without changing its variables. If another sweep
+          // already claimed it, recover its persisted payload below.
+          claim ??= await sends.applyManaged(waiting.id, queuedPatch, { actor: timer, ifMatches: ifWaiting });
+          claim ??= (await sends.listWhere(sendFilter))[0] ?? null;
+        }
         dueClaimed.add(`${current.spaceId} ${messageKey}`);
         if (!claim) {
           throw new AppError('Sequence send claim vanished before the outbox enqueue', {
@@ -1298,6 +1396,7 @@ export async function advanceSequences({
             details: { spaceId: current.spaceId },
           });
         }
+        if (claim.status !== 'queued' || claim.jobId) continue;
         const variables = await resolveSendVariables(step, current, claim.variables);
         let queued;
         try {
@@ -1336,12 +1435,11 @@ export async function advanceSequences({
         }
         const jobId = typeof queued?.jobId === 'string' ? queued.jobId : '';
         const jobState = typeof queued?.state === 'string' ? queued.state : '';
-        const variablesJson = JSON.stringify(variables);
         {
           const latest = (await sends.listWhere({ spaceId: current.spaceId, sourceKey: messageKey }))[0] ?? null;
-          if (latest && (latest.status === 'queued' || latest.status === 'waiting-approval')) {
+          if (latest?.status === 'queued') {
             await sends.applyManaged(latest.id, {
-              jobId, status: 'queued', queuedAt: nowIso, decidedAt: nowIso, variables: variablesJson,
+              jobId, queuedAt: nowIso, decidedAt: nowIso, variables: JSON.stringify(variables),
             }, { actor: timer });
           }
         }
@@ -1631,6 +1729,80 @@ export async function enrollSequencePerson({ modules, input, at }) {
       return { enrollment: winner[0], replayed: true };
     }
   });
+}
+
+/**
+ * Correct one waiting approval message (backlog:d1f18fcedd12): the person
+ * saw the planned text in the proposal and rewrites it. The corrected
+ * variables are stored on the waiting send row, and the sweep sends exactly
+ * them on approval instead of recomputing — the correction reaches only
+ * that recipient, never the other enrollments' rows.
+ *
+ * Fail-closed: unknown message refuses (404), a row that already left
+ * `waiting-approval` refuses (409 — a queued, sent, skipped or dead-letter
+ * row is decided and never rewritten), a correction whose variable count
+ * does not match the step refuses (the provider template needs exactly its
+ * variables), and a correction for a person no longer active refuses.
+ */
+export async function correctSequenceMessage({ modules, input, at }) {
+  const record = input && typeof input === 'object' ? input : {};
+  const actor = requireSequenceActor(record.actor, 'Correcting a sequence message');
+  const spaceId = checkSpaceId(record.spaceId);
+  const messageKey = checkRecordKey(record.messageKey, 'messageKey');
+  const raw = Array.isArray(record.variables) ? record.variables : null;
+  if (raw === null || raw.length === 0 || raw.length > 32
+    || raw.some((entry) => typeof entry !== 'string' || entry === '' || entry.length > 1024)) {
+    throw new ValidationError('variables must be a non-empty array of bounded non-empty strings', { field: 'variables' });
+  }
+  const sends = trusted(modules, 'sequence-send');
+  const rows = await sends.listWhere({ spaceId, sourceKey: messageKey });
+  const row = rows[0] ?? null;
+  if (!row) {
+    throw new AppError('Unknown sequence message in this space', { code: 'SEQUENCE_SEND_UNKNOWN', status: 404 });
+  }
+  if (row.status !== 'waiting-approval') {
+    throw new AppError(`Only a waiting-approval message can be corrected, this one is ${row.status}`, {
+      code: 'SEQUENCE_SEND_NOT_CORRECTABLE', status: 409,
+    });
+  }
+  const stepRows = await trusted(modules, 'sequence-step')
+    .listWhere({ spaceId, sequenceSourceKey: row.sequenceSourceKey });
+  const step = (Array.isArray(stepRows) ? stepRows : [])
+    .find((entry) => entry && entry.stepOrder === row.stepOrder) ?? null;
+  if (step) {
+    let expected = -1;
+    try {
+      const parsed = JSON.parse(step.templateVars ?? '[]');
+      expected = Array.isArray(parsed) ? parsed.length : -1;
+    } catch {
+      expected = -1;
+    }
+    if (expected >= 0 && raw.length !== expected) {
+      throw new ValidationError('variables must match the step variable count', {
+        field: 'variables',
+        details: { expected, received: raw.length },
+      });
+    }
+  }
+  const enrollmentRows = await trusted(modules, 'sequence-enrollment')
+    .listWhere({ spaceId, sourceKey: row.enrollmentSourceKey });
+  const enrollment = enrollmentRows[0] ?? null;
+  if (!enrollment || enrollment.status !== 'active') {
+    throw new AppError('Only the message of an active enrollment can be corrected', {
+      code: 'SEQUENCE_SEND_NOT_CORRECTABLE', status: 409,
+    });
+  }
+  const atIso = checkInstant(at ?? new Date().toISOString(), 'at');
+  const send = await sends.applyManaged(row.id, {
+    variables: JSON.stringify(raw),
+    decidedAt: atIso,
+  }, { actor, ifMatches: { status: 'waiting-approval' } });
+  if (!send) {
+    throw new AppError('The sequence message has already left approval', {
+      code: 'SEQUENCE_SEND_NOT_CORRECTABLE', status: 409,
+    });
+  }
+  return { send };
 }
 
 /** The longest do-not-contact reason a human reads in one line. */

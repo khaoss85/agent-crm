@@ -125,6 +125,7 @@ const FIXTURES = {
     connections: [
       entryOf(),
       entryOf({ connectionKey: 'ig-1', channel: 'instagram', account: 'palestra.esempio' }),
+      entryOf({ connectionKey: '6da58cd7-8f20-4a28-8165-97fb78c979cd', channel: 'sms', account: '+39 333 1234568' }),
     ],
     feed: [
       { direction: 'in', connectionKey: 'wa-1', channel: 'whatsapp', at: '2026-10-25T11:30:00.000Z', kind: 'applied' },
@@ -267,7 +268,7 @@ function shot(binary, url, width, png) {
   return runChromium(binary, [
     ...headlessFlags(binary),
     '--hide-scrollbars',
-    `--window-size=${width},900`,
+    `--window-size=${width},1600`,
     '--virtual-time-budget=15000',
     `--screenshot=${png}`,
     url,
@@ -318,6 +319,7 @@ test('Stato sync renders in a real browser with PNG evidence', { skip: SKIP, tim
           assert.ok(html.includes('In tempo reale'), 'the live feed card is on screen');
           assert.ok(html.includes('entra'), 'the feed legend is on screen');
           if (state === 'ok') {
+            assert.match(html, /class="bo-sync-tile bo-tile-sms">SMS<\/span><div class="bo-sync-nametext"><strong>SMS<\/strong><span class="bo-sync-dir">—<\/span>/);
             assert.ok(html.includes('Tutto sincronizzato'), 'the ok indicator is on screen');
             assert.ok(html.includes('Niente da sistemare'), 'the empty fix list is on screen');
           } else {

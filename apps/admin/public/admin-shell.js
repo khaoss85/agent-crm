@@ -6,6 +6,7 @@ import { createCommandMenu } from './admin-cmdk.js';
 import { moduleScreenLabel } from './admin-labels.js';
 import { AGENT_MENTION_NEUTRAL, agentMentionPlaceholder } from './admin-agenti.js'; // MEM_ACC_REUSE: the team-agent placeholder lives with the team.
 import { buildTeamRows, duplicateTeamHints } from './admin-labels.js'; // backlog:6563edf41aab (d): the Impostazioni count reads the same team rows the Spazi view paints.
+import { isNotComposedFailure } from './admin-core.js'; // backlog:797922a0c15e: the shared 404/NOT_FOUND predicate, so the badge reads "not composed" like every other screen.
 
 // BO-F0-02 — Backoffice shell and navigation model (sidebar, topbar, spaces).
 //
@@ -189,6 +190,56 @@ export function clientBadge(count, exact = true) {
 }
 
 /**
+ * Ceiling for reads flying together through the shared app queue
+ * (backlog:e1b3d56730fa): the same pilot bound Oggi already keeps
+ * (OGGI_MAX_IN_FLIGHT in admin-oggi.js) — one bound for the app, never a
+ * new one per screen.
+ */
+export const SHELL_MAX_IN_FLIGHT = 6;
+
+/**
+ * One shared queue for every read behind a client: the wrapped client runs
+ * at most `max` requests at once, the rest wait their turn. Fail-soft like
+ * before — a refused read still rejects to its own caller, and the queue
+ * keeps flowing. The page waves and the shell counters share the one
+ * instance in app.js, so the total in-flight peak stays within
+ * SHELL_MAX_IN_FLIGHT (backlog:e1b3d56730fa). Same shape as createReadGate
+ * in admin-oggi.js (MEM_ACC_REUSE): Oggi keeps its per-load instance, the
+ * app-wide one lives here.
+ * @param {{ request: (path: string, options?: any) => Promise<any> }} client
+ * @param {number} [max]
+ */
+export function createReadGate(client, max = SHELL_MAX_IN_FLIGHT) {
+  let flying = 0;
+  /** @type {Array<() => void>} */
+  const waiting = [];
+  const pump = () => {
+    while (flying < max && waiting.length > 0) {
+      const next = waiting.shift();
+      flying += 1;
+      next();
+    }
+  };
+  return {
+    ...client,
+    request(path, options) {
+      return new Promise((resolve, reject) => {
+        waiting.push(() => {
+          Promise.resolve()
+            .then(() => client.request(path, options))
+            .then(resolve, reject)
+            .finally(() => {
+              flying -= 1;
+              pump();
+            });
+        });
+        pump();
+      });
+    },
+  };
+}
+
+/**
  * Read the live client count for the badge: the smallest supported page
  * over the same customer list the Clienti screen reads, keeping only its
  * `total`. pageSize=1 is rejected by parseCustomerListQuery (400: only 10,
@@ -298,9 +349,36 @@ export async function loadTeamDuplicateCount(client, options = {}) {
 }
 
 /**
- * Read the real fix count for the badge. Returns null (unknown) when the
- * customer-data package is not composed or a read fails: an unknown count
- * must never light the badge, and it must never render as "none" either.
+ * Read one quality list for the badge. A 404/NOT_FOUND means the module is
+ * not composed here: there are no rows to fix, so that half counts 0 —
+ * never unknown (backlog:797922a0c15e). Any other failure still fails the
+ * caller, like before.
+ * @param {{ request: (path: string, options?: object) => Promise<any> }} client
+ * @param {string} path
+ * @returns {Promise<any>}
+ */
+async function readQualityItems(client, path) {
+  try {
+    return await client.request(path);
+  } catch (error) {
+    if (isNotComposedFailure(error)) {
+      try {
+        console.warn('bo-shell fix count not-composed:', path);
+      } catch {
+        // Logging must never break the badge read.
+      }
+      return { items: [] };
+    }
+    throw error;
+  }
+}
+
+/**
+ * Read the real fix count for the badge. Returns null (unknown) when a
+ * read fails: an unknown count must never light the badge, and it must
+ * never render as "none" either. A 404/NOT_FOUND on a quality list is not
+ * a failure — the module is not composed here, so there is nothing to fix
+ * and that half counts 0 (backlog:797922a0c15e).
  * With a selected space the count also adds the sync attention rows the
  * Stato sync screen lists (quarantined inbox rows plus open dead letters,
  * read from the same activity payload); a failed or uncomposed sync read
@@ -318,8 +396,8 @@ export async function loadTeamDuplicateCount(client, options = {}) {
 export async function loadFixCount(client, options = {}) {
   try {
     const [issuesRead, candidatesRead] = await Promise.all([
-      client.request('/api/modules/data-quality-issue/records?limit=100'),
-      client.request('/api/modules/duplicate-candidate/records?limit=100'),
+      readQualityItems(client, '/api/modules/data-quality-issue/records?limit=100'),
+      readQualityItems(client, '/api/modules/duplicate-candidate/records?limit=100'),
     ]);
     if (!Array.isArray(issuesRead?.items) || !Array.isArray(candidatesRead?.items)) return null;
     const spaceId = typeof options?.spaceId === 'string' ? options.spaceId.trim() : '';
@@ -597,6 +675,8 @@ export function spaceSwitcherLabel(spaces) {
  * the word rule («Prova Validazione B1» → «PV»), then longer slices of
  * the name — the first unused candidate, so «Presti Group» and «Prova
  * Validazione B1» read differently even when both arrive as «PR».
+ * (backlog:44f7bfe8: the session profile now carries name-based siglas —
+ * «PG»/«PV» — so the stored value the menu prefers is already the name's.)
  * Rows outside the host's live member list (backlog:ca7008cac764) carry
  * `needsAccess`: visited mounts the session profile does not name may land
  * on the space login instead of switching, so the menu marks them instead
@@ -1054,7 +1134,10 @@ export function createShellView({
           link.appendChild(el(doc, 'span', 'bo-badge', badgeText));
         } else {
           // backlog:b76770f82fe9: same reserved room for the fix count.
-          const empty = el(doc, 'span', 'bo-badge is-empty', '0');
+          // backlog:acd136b3cd5d: the placeholder carries no «0» text — the
+          // room stays reserved by the badge's own min-width, and the link's
+          // accessible name reads exactly «Impostazioni».
+          const empty = el(doc, 'span', 'bo-badge is-empty', '');
           empty.setAttribute('aria-hidden', 'true');
           link.appendChild(empty);
         }
@@ -1082,7 +1165,7 @@ export function createShellView({
     addButton.setAttribute('aria-haspopup', 'true');
     const addMenu = el(doc, 'div', 'bo-add-menu ui-add-menu hidden');
     const aiOption = uiAddOption(doc, { kind: 'ai', title: 'Crea con l\u2019AI',
-      line: 'Descrivi il modulo, il tuo agente di coding lo prepara separato dal resto' });
+      line: 'Descrivi il modulo con parole tue: ti faccio io le domande giuste' });
     aiOption.addEventListener('click', () => {
       addMenu.classList.toggle('hidden', true);
       if (typeof onAiSubmit === 'function') {
@@ -1524,13 +1607,15 @@ export function renderSettingsPanel({ doc, mount, fixCount = null, navigate = ()
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
         navigate(area.route);
       });
-      row.appendChild(link);
       // BO-F0-03: the Stato sync tab carries the badge with the real
       // "things to fix" count — the same text as the sidebar badge, so it
-      // is absent at zero and when the count is unknown.
+      // is absent at zero and when the count is unknown. Restyle
+      // 454f1189ff97: the badge sits before «Apri», so «Apri» stays at the
+      // right edge like on every other row.
       if (area.id === 'stato-sync' && badgeText !== '') {
         row.appendChild(el(doc, 'span', 'bo-badge', badgeText));
       }
+      row.appendChild(link);
     } else {
       row.appendChild(el(doc, 'span', 'bo-setting-coming', `In arrivo con ${area.story}`));
     }

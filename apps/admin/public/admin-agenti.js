@@ -692,7 +692,7 @@ export function isPhraseUnclear(error) {
 export const PHRASE_UNCLEAR_NOTE = 'Non ho capito ogni quanto farlo. Puoi scrivere per esempio «ogni lunedì» o «ogni giorno», '
   + 'oppure farlo fare una volta sola, adesso.';
 
-/** Restyle 19/11: after an incarico with no schedule ran once on its own. */
+/** After the operator confirms a one-time assignment. */
 export const PHRASE_ONCE_FALLBACK_NOTE = 'Non c’era ogni quanto farlo, quindi parte una volta, adesso. Per ripeterlo scrivi per esempio «ogni lunedì».';
 
 /** Italian message for a refused instruction. @param {unknown} error */
@@ -716,6 +716,9 @@ export const NEW_AGENT_PENDING_NOTE = 'Non so se l’agente è stato creato. Rip
 
 /** Two agents of one space never answer to the same @name (create-agent AGENT_NAME_TAKEN). */
 export const AGENT_NAME_TAKEN_NOTE = 'C’è già un agente con questo nome nel tuo team: scegline un altro.';
+
+/** An empty Nome reads this: the name is missing, never taken. */
+export const AGENT_NAME_MISSING_NOTE = 'Dagli un nome: è quello che scrivi dopo la @.';
 
 /**
  * The error one field of «Nuovo agente» shows: the live check of Nome
@@ -753,7 +756,7 @@ export function checkNewAgent(form, agents = []) {
   // create-agent keeps instructions on one line: the lines of the textarea
   // join with a space, never a 400 for an Enter the operator typed.
   const instructions = line(form?.instructions);
-  if (name === '') return { error: 'Dagli un nome: è quello che scrivi dopo la @.', field: 'name' };
+  if (name === '') return { error: AGENT_NAME_MISSING_NOTE, field: 'name' };
   if (name.length > NEW_AGENT_LIMITS.name) return { error: `Il nome è troppo lungo: al massimo ${NEW_AGENT_LIMITS.name} caratteri.`, field: 'name' };
   if (role === '') return { error: 'Scrivi in poche parole di cosa si occupa.', field: 'role' };
   if (role.length > NEW_AGENT_LIMITS.role) return { error: `«Di cosa si occupa» è troppo lungo: al massimo ${NEW_AGENT_LIMITS.role} caratteri.`, field: 'role' };
@@ -815,8 +818,10 @@ export function renderTeamAgentRows(doc, agents) {
     identity.appendChild(names);
     item.appendChild(identity);
     item.appendChild(uiBadge(doc, { authority: 'agent', text: 'Agente' }));
-    const link = el(doc, 'a', 'bo-agent-team-link', AGENT_STATUS_LABEL[row.status === 'paused' ? 'paused' : 'active']);
+    const statusLabel = AGENT_STATUS_LABEL[row.status === 'paused' ? 'paused' : 'active'];
+    const link = el(doc, 'a', 'bo-agent-team-link', statusLabel);
     link.setAttribute('href', '#/agenti');
+    link.setAttribute('aria-label', `Stato di ${String(row.name).trim()}: ${statusLabel}`);
     item.appendChild(link);
     wrap.appendChild(item);
   }
@@ -939,7 +944,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     runs: /** @type {Array<any>} */ ([]),
     capped: false,
     unavailable: /** @type {Array<string>} */ ([]),
-    /** @type {Map<string, { text: string, busy: boolean, error: string, unclear: boolean, done: string, attempt: any }>} */
+    /** @type {Map<string, { text: string, busy: boolean, error: string, unclear: { phrase: string, costPerRunCents: number } | null, done: string, attempt: any }>} */
     drafts: new Map(),
     /** slug being added, or null */
     adding: /** @type {string | null} */ (null),
@@ -1020,7 +1025,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
   }
 
   function draftOf(key) {
-    if (!state.drafts.has(key)) state.drafts.set(key, { text: '', cost: '', busy: false, error: '', unclear: false, done: '', attempt: null });
+    if (!state.drafts.has(key)) state.drafts.set(key, { text: '', cost: '', busy: false, error: '', unclear: null, done: '', attempt: null });
     return /** @type {any} */ (state.drafts.get(key));
   }
 
@@ -1227,13 +1232,12 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
   }
 
   /**
-   * @param {any} agent @param {boolean} [once]
-   * @param {{ phrase: string, costPerRunCents: number } | null} [fallback] the
-   *   «una volta» retry of an unclear phrase: it sends the words and cost of
-   *   the attempt that failed, never what the field holds now (review #1072
-   *   giro 2 P1: typing during «Invio…» must not change what is sent).
+   * @param {any} agent
+   * @param {{ phrase: string, costPerRunCents: number } | null} [proposal]
+   *   The original words and cost stay together even if the user edits
+   *   during the request (#1072).
    */
-  async function sendInstruction(agent, once = false, fallback = null) {
+  async function sendInstruction(agent, proposal = null) {
     // Review #661: the shell space may have changed under this screen.
     // Never write to the space left behind: repaint on the active one.
     if (readSpace() !== state.space) {
@@ -1241,11 +1245,12 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       return;
     }
     const draft = draftOf(agent.sourceKey);
-    const phrase = fallback !== null ? fallback.phrase : draft.text.trim();
+    const phrase = proposal !== null ? proposal.phrase : draft.text.trim();
     if (draft.busy || phrase === '' || !state.space) return;
+    if (proposal === null) draft.unclear = null;
     // backlog:1f7cb20d3c30: a capped agent needs the cost of one run.
-    let costPerRunCents = fallback !== null ? fallback.costPerRunCents : 0;
-    if (fallback === null && agent.capCents !== null && agent.capCents !== undefined) {
+    let costPerRunCents = proposal !== null ? proposal.costPerRunCents : 0;
+    if (proposal === null && agent.capCents !== null && agent.capCents !== undefined) {
       const cents = parseEuroToCents(String(draft.cost ?? ''));
       if (cents === null || cents <= 0) {
         draft.error = AGENT_COST_NEEDED_NOTE;
@@ -1261,9 +1266,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     paint();
     draft.attempt = assignAttempt(draft.attempt, { spaceId: state.space, agentSourceKey: agent.sourceKey, phrase, costPerRunCents });
     try {
-      const made = await assignToAgent(bound, draft.attempt, { once, nowIso: now() });
+      const made = await assignToAgent(bound, draft.attempt, { once: proposal !== null, nowIso: now() });
       draft.busy = false;
-      draft.unclear = false;
+      draft.unclear = null;
       // What was typed during «Invio…» is a new incarico in the making: only
       // the words that were sent leave the field.
       if (draft.text.trim() === phrase) {
@@ -1275,7 +1280,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       // hand-written agent with no engine waits for it, a paused one stays
       // off until Riattiva.
       draft.done = `Incarico dato a ${agent.name}: ${made ? describeSchedule(made).toLowerCase() : 'registrato'}.`
-        + (fallback !== null ? ` ${PHRASE_ONCE_FALLBACK_NOTE}` : '')
+        + (proposal !== null ? ` ${PHRASE_ONCE_FALLBACK_NOTE}` : '')
         + (agent.engine === false ? ` ${AGENT_WAIT_ENGINE_DONE}` : '')
         + (agent.status === 'paused' ? ` ${agent.name} ${AGENT_PAUSED_DONE}` : '');
       if (await reload()) paint();
@@ -1284,17 +1289,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       scheduleFollowups();
     } catch (error) {
       draft.busy = false;
-      if (isPhraseUnclear(error) && !once) {
-        // Restyle 19/11 (Dan: pochi clic): an incarico with no «ogni quanto»
-        // runs once, now — the reading of a task given without a schedule —
-        // and the outcome says how to make it repeat. No extra press.
-        // The fallback travels as an argument of this one call, never in
-        // the draft: a failed retry cannot leave it set for the next
-        // incarico (review #1072 P1).
-        await sendInstruction(agent, true, { phrase, costPerRunCents });
-        return;
-      } else if (isPhraseUnclear(error)) {
-        draft.unclear = true;
+      if (isPhraseUnclear(error) && proposal === null) {
+        // backlog:086c6656c5df: show a one-time schedule and wait for consent.
+        draft.unclear = { phrase, costPerRunCents };
       } else {
         draft.error = assignErrorText(error);
       }
@@ -1330,11 +1327,15 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     if (state.editSaved !== null && state.editSaved.key === card.sourceKey) {
       const saved = el(documentNode, 'p', 'bo-agent-done', state.editSaved.text);
       saved.setAttribute('role', 'status');
+      // backlog:26afd13657c5 (ritorno 2): dopo Salva il fuoco va alla
+      // conferma — un <p> non lo prende senza tabindex.
+      saved.setAttribute('tabindex', '-1');
       box.appendChild(saved);
     }
     if (state.notice !== '' && state.noticeKey === card.sourceKey) {
       const said = el(documentNode, 'p', 'bo-agent-done', state.notice);
       said.setAttribute('role', 'status');
+      said.setAttribute('tabindex', '-1');
       box.appendChild(said);
     }
 
@@ -1421,15 +1422,16 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       // the press; the repaint keeps it from draft.busy, and a press that
       // writes nothing (empty line) gets the button back.
       const release = uiHold(send, 'Invio…');
-      void sendInstruction(card, false).finally(() => release());
+      void sendInstruction(card).finally(() => release());
     });
     box.appendChild(form);
     if (draft.unclear) {
       const unclear = el(documentNode, 'div', 'bo-agent-unclear');
-      unclear.appendChild(el(documentNode, 'p', null, PHRASE_UNCLEAR_NOTE));
+      const proposal = draft.unclear;
+      unclear.appendChild(el(documentNode, 'p', null, `${PHRASE_UNCLEAR_NOTE} «${proposal.phrase}»`));
       const once = uiButton(documentNode, { variant: 'secondary', small: true, label: 'Fallo una volta, adesso', attrs: { type: 'button', 'data-action': 'once' } });
       once.disabled = draft.busy;
-      once.addEventListener('click', () => { void sendInstruction(card, true); });
+      once.addEventListener('click', () => { void sendInstruction(card, proposal); });
       unclear.appendChild(once);
       box.appendChild(unclear);
     }
@@ -1736,6 +1738,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       const top = Math.ceil((Number.isFinite(barHeight) ? barHeight : 0) + FIELD_SCROLL_GAP);
       note.setAttribute('style', `scroll-margin-top: ${top}px; scroll-margin-bottom: ${FIELD_SCROLL_GAP}px`);
       if (typeof note.scrollIntoView === 'function') note.scrollIntoView({ block: 'nearest' });
+      // backlog:26afd13657c5 (ritorno 2, supervisore 19/11): dopo Salva il
+      // fuoco va alla conferma — lo scroll da solo non basta a chi non vede.
+      if (typeof note.focus === 'function') note.focus({ preventScroll: true });
     } catch {
       // A note that cannot scroll is still painted: the line stays.
     }
@@ -1815,15 +1820,33 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     // backlog:f06d06f242d6: a name already in the team shows at once, while
     // typing — not after the other fields — and goes as soon as it changes.
     const checkName = () => {
-      // An empty name is said at Crea, not while typing — but a stale
-      // live line goes at once, so an empty Nome never keeps showing
-      // «already taken» while Crea has not spoken yet.
+      // backlog:776cf3469e64 — an emptied Nome reads the missing-name error
+      // at once: a stale «already taken» live line must never cover an
+      // empty field. fieldErrorOf already prefers this line over Crea's,
+      // so Crea's refusal (error/field) stays untouched here.
+      // backlog:c9c266c352d2 — Crea's paint removes the focused input, and
+      // the blur on it runs this check mid-paint: clearing error/field
+      // then would wipe the refusal submitNewAgent just set, and
+      // focusFieldError would get a null field and never scroll the row
+      // under the sticky top bar (f06d06f242d6).
       if (String(form.name ?? '').replace(/^\s*@*\s*/, '').trim() === '') {
-        if (form.nameError === '') return;
-        form.nameError = '';
+        form.nameError = AGENT_NAME_MISSING_NOTE;
+        // Review rev-agent-crm-1144-1f32e02ea8 (P2): a stale server refusal
+        // is cleared in state too, or the next repaint rebuilt from state
+        // restores the 409 banner over the empty Nome. Narrowly guarded to
+        // the taken-with-no-field shape: Crea on an empty Nome never posts
+        // (the client check blocks it), so TAKEN here is always stale — a
+        // fresh Crea refusal (c9c266c352d2 blur race) is never wiped.
+        if (form.error === AGENT_NAME_TAKEN_NOTE && form.field === null) form.error = '';
         const cleared = fieldErrorOf(form, 'name');
         if (cleared !== '') showFieldError(nameRow, name, cleared);
         else clearFieldError(nameRow, name);
+        for (const child of [...(panel.childNodes ?? [])]) {
+          if (child?.getAttribute?.('class') !== 'bo-seq-create-error') continue;
+          if (child?.getAttribute?.('data-field-error') === 'true') continue;
+          if (child?.textContent !== AGENT_NAME_TAKEN_NOTE) continue;
+          if (typeof panel.removeChild === 'function') panel.removeChild(child);
+        }
         return;
       }
       const checked = checkNewAgent({ name: form.name, role: 'x', instructions: 'x' }, state.agents);
@@ -2049,6 +2072,11 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       state.editSaved = { key: card.sourceKey, text: `${checked.body.name} aggiornato.` };
       if (await reload()) paint();
       else paint();
+      // backlog:26afd13657c5 (ritorno 2, supervisore 19/11): il pannello si
+      // è chiuso sopra la card e la pagina è restata scorsa — la conferma
+      // restava fuori schermo. La pagina scorre alla card salvata e il
+      // fuoco va alla conferma.
+      revealNotice();
     } catch (error) {
       form.busy = false;
       if (isDecisionUnavailable(error)) {
@@ -2433,6 +2461,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     if (state.notice !== '' && !noticeOnCard) {
       const done = el(documentNode, 'p', 'bo-agent-done', state.notice);
       done.setAttribute('role', 'status');
+      done.setAttribute('tabindex', '-1');
       page.appendChild(done);
     }
     if (state.unavailable.length > 0) {
