@@ -2064,6 +2064,16 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
     return wrap;
   }
 
+  // Technical read targets shown to the operator in plain Italian.
+  const TRACE_READ_LABELS = {
+    'space-permissions/effective': 'gli interruttori AI di questo spazio',
+    'customer-hub/card': 'la scheda del cliente',
+    'customer-hub/timeline': 'la cronologia del cliente',
+    schema: 'le pipeline dello spazio',
+    opportunities: 'le opportunità',
+    'assistant-ask': 'le righe della risposta',
+  };
+
   /**
    * The execution trace of one answer (BO-F4-04): every read the builders
    * performed (surface, bound, rows) plus every action step the operator
@@ -2082,11 +2092,13 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
     for (const read of trace.reads) {
       if (!read || typeof read.target !== 'string') continue;
       const bound = typeof read.limit === 'number' ? ` (limite ${read.limit})` : '';
+      const name = TRACE_READ_LABELS[read.target] || read.target;
+      const rowWord = read.rows === 1 ? 'riga letta' : 'righe lette';
       const text = read.status === 'ok'
-        ? `${read.target}: ${read.rows} righe lette${bound}`
+        ? `${name}: ${read.rows} ${rowWord}${bound}`
         : read.status === 'invalid'
-          ? `${read.target}: risposta non valida, ignorata`
-          : `${read.target}: non leggibile in questo spazio`;
+          ? `${name}: risposta non valida, ignorata`
+          : `${name}: non leggibile in questo spazio`;
       const item = el(doc, 'li', 'bo-assistant-trace-read', text);
       list.appendChild(item);
     }
