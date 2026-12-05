@@ -725,6 +725,30 @@ test('14d999de: a click outside closes «Chiama dal CRM», a click inside does n
   assert.equal(client.posts.length, 0, 'closing writes nothing');
 });
 
+// Voce 14d999de (ritorno 2): after the click on «Chiama» focus stays on the
+// tile, so Escape is heard on the document; focus enters the window on open
+// and returns to the opener on close; the listener goes away with the window.
+test('14d999de: Esc on the document closes «Chiama dal CRM», focus returns to the opener', async () => {
+  const client = stubClient({ card: CARD_WITH_PHONE, connectors: [] });
+  const doc = createFakeDocument();
+  const heard = {};
+  doc.addEventListener = (type, handler) => { (heard[type] ??= []).push(handler); };
+  doc.removeEventListener = (type, handler) => { heard[type] = (heard[type] ?? []).filter((h) => h !== handler); };
+  const mount = createMount();
+  await createCustomerCardView({ doc, mount, client, spaceId: 'presti' }).renderCard('contact', 'c1');
+  const opener = button(mount, 'call-customer');
+  opener.listeners.click[0]();
+  await flush();
+  assert.ok(callPanel(mount), 'the call panel opens');
+  assert.equal(button(mount, 'call-minimize').__focused, true, 'focus enters the first control');
+  opener.__focused = false;
+  assert.ok((heard.keydown ?? []).length > 0, 'Escape is heard on the document');
+  for (const h of [...heard.keydown]) h({ key: 'Escape' });
+  assert.equal(callPanel(mount), null, 'Escape closes it');
+  assert.equal(opener.__focused, true, 'focus returns to the button that opened it');
+  assert.equal((heard.keydown ?? []).length, 0, 'the document listener is removed on close');
+});
+
 test('backlog:af43dffdff83: the number window says how the call really starts, never «parte la chiamata»', async () => {
   const { HOW_THE_CALL_STARTS } = await import('../apps/admin/public/admin-call-number.js');
   assert.match(HOW_THE_CALL_STARTS, /apro il telefono del computer con questo numero/);
