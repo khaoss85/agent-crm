@@ -705,6 +705,7 @@ const quoteView = createQuoteView({
   client: moduleClient,
   submissions,
   spaceName: () => currentSpaceName(),
+  role: () => shellUser?.role ?? null,
   navigate: (hash) => { window.location.hash = hash; },
 });
 

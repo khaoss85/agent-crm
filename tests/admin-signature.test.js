@@ -105,10 +105,10 @@ function stubClient({ envelopes = [], signers = [], artifacts = [], orders = [],
   };
 }
 
-const render = async (client) => {
+const render = async (client, role) => {
   const doc = createFakeDocument();
   const mount = createMount();
-  const view = createQuoteView({ doc, mount, client });
+  const view = createQuoteView({ doc, mount, client, role: () => role });
   await view.renderQuoteDetail('q1');
   return mount;
 };
@@ -252,6 +252,25 @@ test('a project without signature enabled degrades to a clear message', async ()
   assert.ok(mount.textContent.includes('La firma non è attiva qui. Per accenderla chiedi al titolare.'));
   assert.equal(anyByClass(mount, 'signature-request'), null);
   assert.ok(!client.calls.some((call) => call.path.includes('signature-envelope')), 'no signature records are fetched');
+});
+
+// backlog:0550bea56168: the titolare is never told to ask the titolare.
+test('signature off: the titolare reads what they can do, others read who can', async () => {
+  const stub = () => ({
+    async request(path, options = {}) {
+      enforceAdminWriteGate(path, options);
+      if (path === '/api/schema') return { commercial: SCHEMA.commercial };
+      if (path.startsWith('/api/modules/quote/records/')) return APPROVED_QUOTE;
+      return { items: [] };
+    },
+  });
+  const owner = (await render(stub(), 'owner')).textContent;
+  assert.ok(!/chiedi al titolare/i.test(owner), owner);
+  assert.ok(owner.includes('puoi accenderla tu'), owner);
+  for (const role of ['operator', 'observer', null]) {
+    const text = (await render(stub(), role)).textContent;
+    assert.ok(text.includes('Per accenderla chiedi al titolare.'), `${role}: ${text}`);
+  }
 });
 
 /**
