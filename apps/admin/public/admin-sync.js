@@ -955,6 +955,26 @@ export function syncFeedItems(activity) {
   return items;
 }
 
+/**
+ * The note under «In tempo reale» when the feed has no row. It reads the
+ * same channel rows as the Canali table (backlog:f0063dc7b75f): with a
+ * channel updated, it never denies activity the page shows («agg. 4 min fa»
+ * beside «Nessuna attività sincronizzata oggi», Mac 18/11).
+ * @param {Array<{ lastAt?: string | null, label?: string }>} rows the syncChannelTable rows
+ */
+export function syncFeedEmptyNote(rows, nowMs = Date.now()) {
+  let best = null;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row === null || typeof row !== 'object') continue;
+    if (typeof row.lastAt !== 'string' || row.lastAt === '') continue;
+    if (best === null || row.lastAt > best.lastAt) best = row;
+  }
+  if (best === null) return 'Nessuna attività sincronizzata oggi.';
+  const ago = syncAgo(best.lastAt, nowMs);
+  if (ago === null || ago === '—') return 'Nessuna attività sincronizzata oggi.';
+  return `Nessun evento nel feed. Ultimo aggiornamento: ${best.label} ${ago === 'adesso' ? 'ora' : ago}.`;
+}
+
 import { el, uiBusy, uiChannelState, uiConnect } from './admin-ui.js'; // BO-F6-02: the single component library.
 
 /** Stato sync readings → the shared channel-state tones (backlog:8618ad3f72db). */
@@ -1497,7 +1517,8 @@ export function createSyncView(deps) {
     box.appendChild(head);
     const items = syncFeedItems(activity);
     if (items.length === 0) {
-      box.appendChild(el(doc, 'p', 'bo-sync-note', 'Nessuna attività sincronizzata oggi.'));
+      const rows = syncChannelTable(activity, Date.now(), { profile: state.profile, adapters: state.adapters });
+      box.appendChild(el(doc, 'p', 'bo-sync-note', syncFeedEmptyNote(rows)));
       return;
     }
     const list = el(doc, 'div', 'bo-sync-feed');
