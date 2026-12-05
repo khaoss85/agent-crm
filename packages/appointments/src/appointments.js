@@ -950,8 +950,16 @@ function refuseWideScope(scope) {
   );
 }
 
-async function refuseGoogleLinkedSeriesRow(calendarSync, row, { actor, spaceId }) {
-  if (!row?.seriesKey || typeof calendarSync?.readAppointmentDetail !== 'function') return;
+async function refuseGoogleLinkedSeriesRow(calendarSync, row, { actor, spaceId, calendarRequested = false }) {
+  if (!row?.seriesKey) return;
+  if (calendarRequested) {
+    // A series row exported alone would be a legacy per-occurrence link.
+    throw new AppError(
+      'Sincronizzazione della serie non disponibile: controlla il collegamento a Google Calendar e riprova.',
+      { code: 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE', status: 409 },
+    );
+  }
+  if (typeof calendarSync?.readAppointmentDetail !== 'function') return;
   let detail;
   try {
     detail = await calendarSync.readAppointmentDetail({ id: row.id, actor });
@@ -1902,7 +1910,7 @@ export async function rescheduleAppointment(context, request) {
   // named slot; «questo e i successivi» / «tutti» shift every in-scope row by
   // the same delta, so the series keeps its rhythm. A wider scope on a row
   // that belongs to no series is refused, never silently single.
-  await refuseGoogleLinkedSeriesRow(context?.calendarSync, first, { actor: who, spaceId: record.spaceId });
+  await refuseGoogleLinkedSeriesRow(context?.calendarSync, first, { actor: who, spaceId: record.spaceId, calendarRequested: calendarId !== null });
   const runInTransaction = bookingTransaction(appointments);
   const critical = async () => {
     const current = await lookup();
@@ -2230,7 +2238,7 @@ export async function cancelAppointment(context, request) {
   // Series scope (backlog:573a1e85942f): «solo questo / questo e i successivi
   // / tutti». A wider scope on a row that belongs to no series is refused —
   // «tutti» of one booking must never silently cancel one.
-  await refuseGoogleLinkedSeriesRow(context?.calendarSync, first, { actor: who, spaceId: record.spaceId });
+  await refuseGoogleLinkedSeriesRow(context?.calendarSync, first, { actor: who, spaceId: record.spaceId, calendarRequested: calendarId !== null });
   const runInTransaction = bookingTransaction(appointments);
   const advanceOne = async (row) => {
     if (row.status === CANCELLED_STATE) return { row, cancelled: false };

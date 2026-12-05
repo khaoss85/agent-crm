@@ -381,7 +381,7 @@ test('con il calendario collegato la serie non si conferma: 400 prima di ogni sc
       ...booking({ recurrence: { kind: 'weekly', count: 3 } }),
       spaceId: SPACE,
       confirmed: true,
-      calendar: { calendarId: 'cal-1' },
+      spaceId: 'space-1', calendar: { calendarId: 'cal-1' },
     }),
     (error) => {
       assert.equal(error.code, 'APPOINTMENTS_SERIES_CALENDAR_PENDING');
@@ -708,4 +708,30 @@ test('solo questo su riga di serie con legame Google: 409 APPOINTMENTS_SERIES_SC
   // A row without a link stays a local-only change, as on main.
   await cancelAppointment(context, { id: booked.occurrences[1].id, scope: 'single', reason: 'prova' });
   assert.deepEqual(service.rows.map((row) => row.status), ['booked', 'cancelled', 'booked']);
+});
+
+test('riga di serie senza legame + calendar nella richiesta: 409 e nessuna spinta (backlog:6acf0a73bfc3)', async () => {
+  const service = fakeAppointments();
+  const booked = await bookAppointment(contextFor(service), booking({ recurrence: { kind: 'weekly', count: 3 } }));
+  const pushes = [];
+  const context = {
+    ...contextFor(service),
+    calendarSync: {
+      async readAppointmentDetail() { return { sync: null }; },
+      async pushAppointment(...args) { pushes.push(args); return {}; },
+    },
+  };
+  await assert.rejects(
+    cancelAppointment(context, { id: booked.occurrences[1].id, scope: 'single', reason: 'prova', spaceId: 'space-1', calendar: { calendarId: 'cal-1' } }),
+    (error) => error.status === 409 && error.code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE',
+  );
+  await assert.rejects(
+    rescheduleAppointment(context, {
+      id: booked.occurrences[1].id, scope: 'single', spaceId: 'space-1', calendar: { calendarId: 'cal-1' },
+      startsAt: '2026-11-25T16:00:00.000Z', endsAt: '2026-11-25T17:00:00.000Z',
+    }),
+    (error) => error.status === 409 && error.code === 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE',
+  );
+  assert.deepEqual(pushes, []);
+  assert.ok(service.rows.every((row) => row.status === 'booked'));
 });
