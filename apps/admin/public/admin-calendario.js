@@ -4037,6 +4037,8 @@ export function createCalendarioView(deps) {
     const durationMin = Math.max(GRID_ROW_MINUTES, Math.round((Date.parse(row.endsAt) - Date.parse(row.startsAt)) / 60000));
     if (durationMin < 45) classes.push('is-short');
     else if (durationMin < 60) classes.push('is-medium');
+    else if (durationMin < 90) classes.push('is-hour');
+    if (durationMin < 30) classes.push('is-quarter');
     const id = String(row?.id ?? '');
     const item = el(doc, 'button', {
       className: classes.join(' '),
@@ -4075,8 +4077,14 @@ export function createCalendarioView(deps) {
       item.appendChild(el(doc, 'span', { className: 'cal-compact', text: `${titleOf(row)}, ${romeTime(row.startsAt) ?? '?'}` }));
       if (badgeNodes.length > 0) item.appendChild(lineBadges());
     } else {
-      item.appendChild(el(doc, 'span', { className: 'cal-time', text: time }));
-      if (durationMin < 60 && badgeNodes.length > 0) item.appendChild(lineBadges());
+      const timeNode = el(doc, 'span', { className: 'cal-time', text: time });
+      if (durationMin < 60 && badgeNodes.length > 0) {
+        // One line for time and badges, so the block grid keeps two rows.
+        const first = el(doc, 'span', { className: 'cal-first-line' });
+        first.appendChild(timeNode);
+        first.appendChild(lineBadges());
+        item.appendChild(first);
+      } else item.appendChild(timeNode);
       item.appendChild(el(doc, 'strong', { text: titleOf(row) }));
     }
     if (durationMin >= 60) {
