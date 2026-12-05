@@ -21,6 +21,7 @@ import {
   isUnsupportedContractFailure,
 } from './admin-core.js';
 import { createSubmissionController } from './admin-submission.js';
+import { isPlaceholderCompanyName } from './admin-labels.js';
 import { takePendingCustomerPick } from './admin-prefill.js';
 
 function memoryStorage() {
@@ -301,7 +302,7 @@ export function createModuleAdmin(deps) {
         mount.appendChild(panel);
         return panel;
       }
-      if (companies.length === 0) {
+      if (!companies.some((c) => c?.id !== undefined && c?.id !== null && !isPlaceholderCompanyName(c.name))) {
         panel.appendChild(el(doc, 'p', {
           class: 'empty',
           text: 'Non c\u2019è ancora nessun cliente: crealo prima dalla sezione Clienti.',
@@ -392,13 +393,10 @@ export function createModuleAdmin(deps) {
       for (const company of companies) {
         if (company?.id === undefined || company?.id === null) continue;
         const key = String(company.id);
-        const name = shownNameOf(company);
-        if (name.trim().toLowerCase().endsWith('.invalid')) continue;
-        const nameKey = `name:${name.trim().toLowerCase()}`;
-        if (seenCompanies.has(key) || seenCompanies.has(nameKey)) continue;
+        if (seenCompanies.has(key)) continue;
+        if (isPlaceholderCompanyName(company.name)) continue;
         seenCompanies.add(key);
-        seenCompanies.add(nameKey);
-        companyOptions.push({ key, name });
+        companyOptions.push({ key, name: shownNameOf(company) });
       }
       companyOptions.sort((a, b) => a.name.localeCompare(b.name, 'it', { numeric: true, sensitivity: 'base' }));
       for (const option of companyOptions) {
@@ -447,13 +445,17 @@ export function createModuleAdmin(deps) {
         for (const contact of contacts) {
           if (contact?.id === undefined || contact?.id === null) continue;
           const key = String(contact.id);
+          if (seenContacts.has(key)) continue;
+          seenContacts.add(key);
           const label = [contact.firstName, contact.lastName].filter((part) => typeof part === 'string' && part !== '').join(' ')
             || contact.email || String(contact.id);
-          const labelKey = `name:${label.trim().toLowerCase()}`;
-          if (seenContacts.has(key) || seenContacts.has(labelKey)) continue;
-          seenContacts.add(key);
-          seenContacts.add(labelKey);
-          contactOptions.push({ key, label });
+          contactOptions.push({ key, label, email: typeof contact.email === 'string' ? contact.email : '' });
+        }
+        // Stessa etichetta, id diversi: restano entrambi, con l'email accanto.
+        const labelCount = new Map();
+        for (const o of contactOptions) labelCount.set(o.label, (labelCount.get(o.label) || 0) + 1);
+        for (const o of contactOptions) {
+          if (labelCount.get(o.label) > 1) o.label = o.email && o.email !== o.label ? `${o.label} (${o.email})` : `${o.label} (${o.key})`;
         }
         contactOptions.sort((a, b) => a.label.localeCompare(b.label, 'it', { numeric: true, sensitivity: 'base' }));
         for (const option of contactOptions) {

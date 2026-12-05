@@ -164,6 +164,23 @@ export function readableName(value) {
 }
 
 /**
+ * The browser twin of customer-data `isPlaceholderCompanyName`
+ * (display-name.js:251): a placeholder name («Unknown (…)») or a bare
+ * documentation / test domain (RFC 2606: .invalid .example .test
+ * .localhost, or example.com/net/org) is no company. Backlog 6740cea450b7.
+ * @param {unknown} name
+ */
+export function isPlaceholderCompanyName(name) {
+  if (typeof name !== 'string') return true;
+  const bare = name.replace(/\([^)]*\)/g, ' ');
+  if (readableName(bare) === null) return true;
+  const text = bare.trim().toLowerCase();
+  if (/\s/.test(text)) return false;
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(invalid|example|test|localhost)$/.test(text)
+    || /(^|\.)example\.(com|net|org)$/.test(text);
+}
+
+/**
  * The sender rule lives in the kernel (core/sender-kind.js); the /bo shell
  * reads its byte-identical copy and re-exports it here for the screens
  * (backlog:bab63e32acdb, backlog:c2bf6b206d96).

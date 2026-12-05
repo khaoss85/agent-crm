@@ -92,18 +92,49 @@ test('6740cea450b7/segue-1098: i domini di prova non compaiono nel menu Cliente'
   assert.deepEqual(options.map((option) => option.text), ['Presti Group']);
 });
 
-test('6740cea450b7/segue-1098: lo stesso nome visibile compare una sola volta', async () => {
+test('6740cea450b7/segue-1098: due aziende vere con id diversi restano entrambe scegliibili', async () => {
   const { mount } = await renderOfferForm({
     companies: [
       { id: 'id-a', name: 'Presti Group' },
       { id: 'id-b', name: 'presti group' },
+      { id: 'id-a', name: 'Presti Group' },
     ],
     contactsByCompany: {},
     products: null,
   });
   const options = companyOptions(mount);
-  assert.equal(options.length, 1, 'one row for one visible name');
-  assert.equal(options[0].text, 'Presti Group');
+  assert.deepEqual(options.map((option) => option.value).sort(), ['id-a', 'id-b']);
+});
+
+test('6740cea450b7/segue-1098: solo aziende di prova mostra lo stato vuoto', async () => {
+  const { mount } = await renderOfferForm({
+    companies: [{ id: 'x1', name: 'esempio.invalid' }],
+    contactsByCompany: {},
+    products: null,
+  });
+  assert.equal(mount.findAll('select').length, 0, 'no empty select');
+  assert.ok(mount.textContent.includes('nessun cliente'));
+});
+
+test('6740cea450b7/segue-1098: due referenti con stessa etichetta restano entrambi, con email', async () => {
+  const { mount, form } = await renderOfferForm({
+    companies: [{ id: 'c1', name: 'Presti Group' }],
+    contactsByCompany: {
+      c1: [
+        { id: 'k1', firstName: 'Marco', lastName: 'Bianchi', email: 'a@esempio.it' },
+        { id: 'k2', firstName: 'Marco', lastName: 'Bianchi', email: 'b@esempio.it' },
+      ],
+    },
+    products: null,
+  });
+  form.__inputs.company.value = 'c1';
+  mount.findAll('select').find((node) => node.getAttribute('name') === 'company').dispatch('change');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const contactSelect = mount.findAll('select').find((node) => node.getAttribute('name') === 'contact');
+  const values = contactSelect.childNodes.map((node) => node.getAttribute('value'));
+  assert.ok(values.includes('k1') && values.includes('k2'));
+  const labels = contactSelect.childNodes.map((node) => node.textContent);
+  assert.ok(labels.some((l) => l.includes('b@esempio.it')));
 });
 
 test('6740cea450b7/segue-1098: il menu Cliente e ordinato per nome', async () => {

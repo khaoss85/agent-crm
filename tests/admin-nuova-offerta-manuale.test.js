@@ -97,15 +97,15 @@ test('6740cea450b7: ogni cliente compare una sola volta nel menu', async () => {
   // admin-nuova-offerta-segue-1098.test.js.
   const { mount } = await renderOfferForm({
     companies: [
-      { id: 'c9', name: 'esempio.invalid' },
-      { id: 'c9', name: 'esempio.invalid' },
+      { id: 'c9', name: 'Palestra Esempio' },
+      { id: 'c9', name: 'Palestra Esempio' },
     ],
     products: null,
   });
   const companySelect = mount.findAll('select').find((node) => node.getAttribute('name') === 'company');
   assert.ok(companySelect, 'the Cliente menu exists');
   const dupes = companySelect.childNodes.filter((node) => node.getAttribute('value') === 'c9');
-  assert.equal(dupes.length, 0, 'a test domain is never listed');
+  assert.equal(dupes.length, 1, 'a repeated id is listed once');
 });
 
 test('6740cea450b7: le caselle dei prodotti sono attaccate alle etichette', async () => {
