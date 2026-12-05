@@ -2306,7 +2306,7 @@ export function createCustomerCardView(deps) {
     call.setAttribute('data-action', 'call-customer');
     call.setAttribute('title', phone !== null ? `Chiama ${phone}` : 'Chiama: scegli o scrivi il numero');
     call.addEventListener('click', () => {
-      if (phone !== null && numbers.length <= 1) openCallPanel(card, navCtx, phone);
+      if (phone !== null && numbers.length <= 1) openCallPanel(card, navCtx, phone, call);
       else openNumberWindow(card, navCtx, numbers);
     });
     row.appendChild(call);
@@ -2443,7 +2443,7 @@ export function createCustomerCardView(deps) {
     dial.setAttribute('class', 'bo-call-fallback');
     into.appendChild(dial);
   };
-  function openCallPanel(card, navCtx, phone) {
+  function openCallPanel(card, navCtx, phone, opener = null) {
     // Voce 14d999de: the shared scheda window frame — the same dark head
     // (purpose, customer, Riduci, Chiudi) as «Scrivi» and the number window —
     // so the panel reads as /bo and Escape/Chiudi close it. A click outside
@@ -2456,7 +2456,7 @@ export function createCustomerCardView(deps) {
     installCallOutsideCloser(doc);
     const win = openSchedaWindow({
       doc, host: mount, attr: 'data-call', action: 'call',
-      title: 'Chiama dal CRM',
+      title: 'Chiama dal CRM', opener,
       customer: typeof card?.name === 'string' ? card.name : null,
     });
     if (openCallPanelHandle && !openCallPanelHandle.gone()) openCallPanelHandle.shut();

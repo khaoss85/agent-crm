@@ -11,7 +11,7 @@ import { elFor } from './admin-ui.js'; // BO-F6-02: the single component library
 /**
  * @param {{
  *   doc: any, host: any, attr: string, action: string, title: string,
- *   customer?: string | null, extraClass?: string,
+ *   customer?: string | null, extraClass?: string, opener?: any,
  * }} options `attr` marks the open window (`data-…="open"`), `action`
  *   prefixes the head buttons' data-action.
  * @returns {{ panel: any, body: any, foot: any, shut: () => void, gone: () => boolean }}
@@ -27,7 +27,27 @@ export function openSchedaWindow(options) {
   panel.setAttribute('aria-label', title);
   host.appendChild(panel);
   const gone = () => panel.parentNode == null;
-  const shut = () => { if (panel.parentNode) panel.parentNode.removeChild(panel); };
+  // Voce 14d999de: Escape is heard on the document while the window is
+  // open (focus often stays on the opener after the click), the listener is
+  // removed in shut(), and focus returns to the opener when it closes.
+  const opener = options.opener ?? null;
+  const onDocKey = (event) => {
+    if (panel.parentNode == null) { // removed by another window: just unhook
+      closed = true;
+      if (typeof doc.removeEventListener === 'function') doc.removeEventListener('keydown', onDocKey);
+      return;
+    }
+    if (event?.key === 'Escape') shut();
+  };
+  let closed = false;
+  function shut() {
+    if (closed) return;
+    closed = true;
+    if (typeof doc.removeEventListener === 'function') doc.removeEventListener('keydown', onDocKey);
+    if (panel.parentNode) panel.parentNode.removeChild(panel);
+    if (opener && typeof opener.focus === 'function') opener.focus();
+  }
+  if (typeof doc.addEventListener === 'function') doc.addEventListener('keydown', onDocKey);
 
   const head = el('div', 'bo-composer-head');
   const heading = el('h4', 'bo-composer-title', title);
@@ -58,5 +78,8 @@ export function openSchedaWindow(options) {
   panel.appendChild(body);
   const foot = el('div', 'bo-composer-foot');
   panel.appendChild(foot);
+  // First control of the window takes the focus on open.
+  const first = minimize;
+  if (typeof first.focus === 'function') first.focus();
   return { panel, body, foot, shut, gone };
 }
