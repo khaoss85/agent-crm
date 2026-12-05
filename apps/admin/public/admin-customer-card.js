@@ -24,7 +24,7 @@ import {
   formatCustomValue,
   saveFieldValue,
 } from './admin-custom-fields.js';
-import { readBookingServices } from './admin-calendario.js';
+import { cancelReasonFrom, cancelRefusalText, readBookingServices } from './admin-calendario.js';
 
 /**
  * **The customer scheda (BO-F1-06): one customer, three columns.**
@@ -6505,7 +6505,7 @@ export function createCustomerCardView(deps) {
     return fromQuote ? (quotes[0] ?? null) : ((opportunities ?? [])[0] ?? null);
   };
 
-  function nextAppointment(box, timeline, timelineError = null, serviceNames = null, customerName = null) {
+  function nextAppointment(box, timeline, timelineError = null, serviceNames = null, customerName = null, cancelCtx = null) {
     // Voce 908f2eb9bbfb, review round 2: a failed timeline read fails this
     // section too, instead of vanishing as "no appointment booked".
     if (timelineError) {
@@ -6519,8 +6519,92 @@ export function createCustomerCardView(deps) {
     if (upcoming.length === 0) return false;
     box.appendChild(el('h4', undefined, 'Prossimo appuntamento'));
     appointmentBody(box, upcoming[0], serviceNames, customerName);
+    // backlog:d29bc93caf92: the booking made from the scheda is cancelled
+    // from the scheda.
+    appointmentCancel(box, upcoming[0], cancelCtx);
     return true;
   }
+
+  /**
+   * backlog:d29bc93caf92: «Annulla» under «Prossimo appuntamento». The
+   * question asks with the optional reason and posts the Calendario's own
+   * POST /api/appointments/cancel (cancelReasonFrom/cancelRefusalText),
+   * then re-reads the timeline like a booking does. Without a known
+   * appointment id or customer the voice stays out, never a dead button.
+   * @param {any} box @param {any} next @param {{ resource: string, id: string } | null} cancelCtx
+   */
+  function appointmentCancel(box, next, cancelCtx) {
+    const apptId = typeof next?.id === 'string' && next.id !== '' ? next.id : null;
+    const owner = cancelCtx !== null && typeof cancelCtx === 'object'
+      && typeof cancelCtx.resource === 'string' && cancelCtx.resource !== ''
+      && typeof cancelCtx.id === 'string' && cancelCtx.id !== '' ? cancelCtx : null;
+    if (apptId === null || owner === null) return;
+    const ask = el('button', 'bo-scheda-appt-cancel', 'Annulla');
+    ask.setAttribute('type', 'button');
+    ask.setAttribute('data-action', 'cancel-appointment');
+    box.appendChild(ask);
+    /** @type {any | null} */
+    let confirmBox = null;
+    ask.addEventListener('click', () => {
+      if (confirmBox !== null && confirmBox.parentNode === box) return;
+      confirmBox = el('div', 'bo-scheda-appt-cancel-ask');
+      confirmBox.appendChild(el('p', 'bo-scheda-appt-cancel-q', 'Annullare l\u2019appuntamento?'));
+      const reason = el('input', 'bo-offer-input');
+      reason.setAttribute('name', 'appointment-cancel-reason');
+      reason.setAttribute('placeholder', 'Motivo (facoltativo)');
+      reason.setAttribute('autocomplete', 'off');
+      confirmBox.appendChild(reason);
+      const row = el('p', 'bo-scheda-appt-cancel-row');
+      const yes = el('button', 'primary', 'Sì, annulla');
+      yes.setAttribute('type', 'button');
+      yes.setAttribute('data-action', 'cancel-appointment-yes');
+      const no = el('button', undefined, 'Indietro');
+      no.setAttribute('type', 'button');
+      no.setAttribute('data-action', 'cancel-appointment-no');
+      row.appendChild(yes);
+      row.appendChild(no);
+      confirmBox.appendChild(row);
+      const failure = el('p', 'field-error', '');
+      failure.setAttribute('role', 'alert');
+      confirmBox.appendChild(failure);
+      box.appendChild(confirmBox);
+      no.addEventListener('click', () => {
+        if (confirmBox !== null && confirmBox.parentNode === box) box.removeChild(confirmBox);
+        confirmBox = null;
+        if (typeof ask.focus === 'function') ask.focus();
+      });
+      yes.addEventListener('click', () => uiBusy(yes, 'Annullo…', async () => {
+        const spaceId = activeSpaceId();
+        if (spaceId === null) {
+          failure.textContent = 'Scegli uno spazio in alto, poi annulla l\u2019appuntamento.';
+          return;
+        }
+        try {
+          const answer = await client.request('/api/appointments/cancel', {
+            method: 'POST',
+            idempotencyKey: submissions.issueKey(),
+            body: JSON.stringify({ id: apptId, reason: cancelReasonFrom(reason.value), spaceId }),
+          });
+          const pushFailed = answer?.pushError != null;
+          // backlog:27923678: like the Calendario, the Accordo cancellation
+          // stands even when Google was unreachable — the toast then names
+          // the manual removal on Google, never a silent divergence.
+          toast(pushFailed
+            ? 'Appuntamento annullato in Accordo, ma su Google Calendar va tolto a mano.'
+            : 'Appuntamento annullato.', pushFailed);
+          if (shownKey === `${owner.resource}/${owner.id}`) void refreshParts(owner.resource, owner.id, ['timeline']);
+        } catch (error) {
+          failure.textContent = cancelRefusalText(error)
+            ?? humanWriteError(error, {
+              failed: 'Non sono riuscito ad annullare l\u2019appuntamento: è ancora in programma. Riprova.',
+              notComposed: 'Il calendario non è composto in questo spazio.',
+            });
+        }
+      }));
+      if (typeof reason.focus === 'function') reason.focus();
+    });
+  }
+
 
   /**
    * backlog:5346ab531538 — the cancelled appointments of the customer as
@@ -8056,7 +8140,7 @@ export function createCustomerCardView(deps) {
       if (prevHadAppt) skeleton(right, 'bo-scheda-card-appt', 'Prossimo appuntamento');
     }
     // backlog:c51dca86dc66: the card name rides along so the title matches Oggi.
-    else section(right, 'bo-scheda-card-appt', nextAppointment, timeline, timelineError, serviceNames, card?.name ?? null);
+    else section(right, 'bo-scheda-card-appt', nextAppointment, timeline, timelineError, serviceNames, card?.name ?? null, { resource, id });
     grid.appendChild(left);
     grid.appendChild(center);
     grid.appendChild(right);
