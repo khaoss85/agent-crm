@@ -1034,7 +1034,17 @@ export function createQuoteView(deps) {
     if (!signatureBlock(schema)) {
       // backlog:bfc070243427: plain words, never «progetto» — and what to
       // do, like the AI-off lines («Per accenderla chiedi al titolare»).
-      panel.appendChild(el('p', 'muted', 'La firma non è attiva qui. Per accenderla chiedi al titolare.'));
+      // backlog:0550bea56168: the titolare is the one to ask, so they read
+      // what they can do; only a non-titolare is sent to them.
+      let role = null;
+      try {
+        role = typeof deps.role === 'function' ? deps.role() : deps.role;
+      } catch {
+        role = null;
+      }
+      panel.appendChild(el('p', 'muted', role === 'owner'
+        ? 'La firma non è attiva in questo spazio: puoi accenderla tu da Spazi e accessi.'
+        : 'La firma non è attiva qui. Per accenderla chiedi al titolare.'));
       return;
     }
     let envelopes;
