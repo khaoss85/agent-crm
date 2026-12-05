@@ -935,84 +935,42 @@ export async function seriesScopeRows(appointments, row, scope) {
 }
 
 /**
- * The recurring event is pushed through the head. Older exports could also
- * link a later occurrence independently: refuse those series before writes
- * because a head-only push cannot keep the independently linked event in sync.
+ * Series scope guard (backlog:6acf0a73bfc3). Only «solo questo» acts, and only
+ * on the named row: a wider scope is refused before any read, a row of a
+ * series that carries a Google link is refused before any write. The link is
+ * a local read of this one row (no grant, no provider call), so a row that was
+ * never exported answers exactly like on main and a foreign space learns
+ * nothing from the refusal.
  */
-async function seriesCalendarTarget(appointments, calendarSync, row, scope, { actor, calendarId, spaceId }) {
-  if (!row.seriesKey || !calendarSync) return null;
-  const unavailable = () => new AppError(
-    'Sincronizzazione della serie non disponibile: controlla il collegamento a Google Calendar e riprova.',
-    { code: 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE', status: 409 },
+function refuseWideScope(scope) {
+  if (scope === 'single') return;
+  throw new AppError(
+    'Per ora si può spostare o annullare solo questo appuntamento: «questo e i successivi» e «tutti» non sono disponibili',
+    { code: 'APPOINTMENTS_SERIES_SCOPE_WIDE', status: 409, details: { scope } },
   );
-  const readScopedLinks = calendarSync.readScopedAppointmentLinks;
-  if (typeof readScopedLinks !== 'function' && typeof calendarSync.readAppointmentDetail !== 'function') {
-    if (calendarId !== null || typeof calendarSync.pushAppointment === 'function') throw unavailable();
-    return null;
-  }
-  const siblings = await appointments.listWhere({ seriesKey: row.seriesKey });
-  const head = siblings.find((candidate) => candidate && (candidate.occurrenceIndex === 0 || candidate.occurrenceIndex === '0'));
-  if (!head) throw unavailable();
-  let headLink;
-  let linkedLater = false;
+}
+
+async function refuseGoogleLinkedSeriesRow(calendarSync, row, { actor, spaceId }) {
+  if (!row?.seriesKey || typeof calendarSync?.readAppointmentDetail !== 'function') return;
+  let detail;
   try {
-    if (typeof readScopedLinks === 'function') {
-      const scopeKeys = new Set(siblings.map(({ sourceKey }) => {
-        if (safeText(sourceKey, 'sourceKey', MAX_SOURCE_KEY) !== sourceKey) throw unavailable();
-        return sourceKey;
-      }));
-      if (scopeKeys.size !== siblings.length || !scopeKeys.has(row.sourceKey)) throw unavailable();
-      const links = await readScopedLinks.call(calendarSync, [...scopeKeys]);
-      if (!Array.isArray(links) || links.some((link) => !scopeKeys.has(link?.appointmentSourceKey))) {
-        throw unavailable();
-      }
-      for (const link of links) {
-        if (typeof link.googleEventId !== 'string' || link.googleEventId.trim() === '') throw unavailable();
-        if (link.appointmentSourceKey !== head.sourceKey) {
-          linkedLater = true;
-          break;
-        }
-        // Multiple provider events for the head are ambiguous too.
-        if (headLink) throw unavailable();
-        headLink = link;
-      }
-    } else {
-      for (const occurrence of siblings) {
-        const detail = await calendarSync.readAppointmentDetail({ id: occurrence.id, actor });
-        const link = detail?.sync;
-        if (typeof link?.googleEventId !== 'string' || link.googleEventId.trim() === '') continue;
-        if (occurrence.id !== head.id) {
-          linkedLater = true;
-          break;
-        }
-        headLink = link;
-      }
-    }
+    detail = await calendarSync.readAppointmentDetail({ id: row.id, actor });
   } catch (error) {
     const code = typeof error?.code === 'string' && error.code.trim() !== ''
       ? error.code
       : 'APPOINTMENTS_CALENDAR_READ_FAILED';
     console.error(`[accordo] appointments series calendar detail unreadable: code=${code} spaceId=${spaceId ?? 'none'}`);
-    throw unavailable();
-  }
-  if (linkedLater) throw unavailable();
-  if (!headLink) {
-    // Exporting a new recurring event requires recurrence-aware sync.
-    if (calendarId !== null) throw unavailable();
-    return null;
-  }
-  if (scope !== 'all') {
     throw new AppError(
-      'Su una serie collegata a Google per ora puoi spostare o annullare solo tutta la serie',
-      { code: 'APPOINTMENTS_SERIES_SCOPE_NOT_SYNCED', status: 409, details: { scope } },
+      'Sincronizzazione della serie non disponibile: controlla il collegamento a Google Calendar e riprova.',
+      { code: 'APPOINTMENTS_SERIES_CALENDAR_UNAVAILABLE', status: 409 },
     );
   }
-  const linkedCalendar = headLink.calendarId;
-  if (typeof linkedCalendar !== 'string' || linkedCalendar.trim() === ''
-    || (calendarId !== null && calendarId !== linkedCalendar) || headLink.pending
-    || typeof head.sourceKey !== 'string' || head.sourceKey.trim() === ''
-    || typeof calendarSync.pushAppointment !== 'function') throw unavailable();
-  return { calendarId: linkedCalendar, sourceKey: head.sourceKey };
+  if (detail?.sync) {
+    throw new AppError(
+      'Le serie di Google Calendar si modificano da Google, per ora',
+      { code: 'APPOINTMENTS_SERIES_SCOPE_GOOGLE', status: 409 },
+    );
+  }
 }
 
 /**
@@ -1909,6 +1867,8 @@ export async function rescheduleAppointment(context, request) {
       code: 'APPOINTMENTS_STORAGE_INVALID', status: 500,
     });
   }
+  const scope = validateSeriesScope(record.scope);
+  refuseWideScope(scope);
   const lookup = async () => {
     if (record.id !== undefined && record.id !== null) {
       const rowId = safeText(record.id, 'id', MAX_ID);
@@ -1942,22 +1902,7 @@ export async function rescheduleAppointment(context, request) {
   // named slot; «questo e i successivi» / «tutti» shift every in-scope row by
   // the same delta, so the series keeps its rhythm. A wider scope on a row
   // that belongs to no series is refused, never silently single.
-  const scope = validateSeriesScope(record.scope);
-  if (scope !== 'single' && !first.seriesKey) {
-    throw new ValidationError('scope following and all need a series occurrence: this appointment belongs to no series', {
-      field: 'scope',
-    });
-  }
-  const seriesTarget = await seriesCalendarTarget(appointments, context?.calendarSync, first, scope, {
-    actor: who,
-    calendarId,
-    spaceId: record.spaceId,
-  });
-  if (seriesTarget) {
-    calendarId = seriesTarget.calendarId;
-    calendarPush = context.calendarSync.pushAppointment.bind(context.calendarSync);
-    spaceId = typeof record.spaceId === 'string' && record.spaceId.trim() !== '' ? record.spaceId : undefined;
-  }
+  await refuseGoogleLinkedSeriesRow(context?.calendarSync, first, { actor: who, spaceId: record.spaceId });
   const runInTransaction = bookingTransaction(appointments);
   const critical = async () => {
     const current = await lookup();
@@ -2081,23 +2026,6 @@ export async function rescheduleAppointment(context, request) {
         position,
       };
     });
-    if (seriesTarget) {
-      // The existing Google push patches the event's times, not its RRULE.
-      // Refuse a new calendar day or a shift that splits the series' wall
-      // time (for example moving through the spring clock change).
-      const nextClock = romeClockOfInstant(startsAt.iso);
-      const needsRuleChange = nextClock === null || plans.some((plan) => {
-        const day = romeDayKeyOfInstant(plan.row.startsAt);
-        return day === null || day !== romeDayKeyOfInstant(plan.nextStartsAt)
-          || nextClock !== romeClockOfInstant(plan.nextStartsAt);
-      });
-      if (needsRuleChange) {
-        throw new AppError(
-          'Per cambiare i giorni o la regola della serie, modifica la ricorrenza su Google Calendar.',
-          { code: 'APPOINTMENTS_SERIES_GOOGLE_MOVE_UNSUPPORTED', status: 409 },
-        );
-      }
-    }
     const envelopeFromMs = Math.min(...plans.map((plan) => plan.nextStartMs));
     const envelopeToMs = Math.max(...plans.map((plan) => plan.nextEndMs));
     const scopeBlocks = await ownerBlocksFor(
@@ -2162,7 +2090,7 @@ export async function rescheduleAppointment(context, request) {
   // the moved row is already committed and the caller would observe a
   // failure for a move that happened — so it is answered as data. Only the
   // provider's code is surfaced, never its text.
-  const pushKey = seriesTarget?.sourceKey ?? appointment.sourceKey;
+  const pushKey = appointment.sourceKey;
   let push = null;
   let pushError = null;
   if (calendarPush !== null) {
@@ -2275,6 +2203,8 @@ export async function cancelAppointment(context, request) {
       code: 'APPOINTMENTS_STORAGE_INVALID', status: 500,
     });
   }
+  const scope = validateSeriesScope(record.scope);
+  refuseWideScope(scope);
   const lookup = async () => {
     if (record.id !== undefined && record.id !== null) {
       const rowId = safeText(record.id, 'id', MAX_ID);
@@ -2300,22 +2230,7 @@ export async function cancelAppointment(context, request) {
   // Series scope (backlog:573a1e85942f): «solo questo / questo e i successivi
   // / tutti». A wider scope on a row that belongs to no series is refused —
   // «tutti» of one booking must never silently cancel one.
-  const scope = validateSeriesScope(record.scope);
-  if (scope !== 'single' && !first.seriesKey) {
-    throw new ValidationError('scope following and all need a series occurrence: this appointment belongs to no series', {
-      field: 'scope',
-    });
-  }
-  const seriesTarget = await seriesCalendarTarget(appointments, context?.calendarSync, first, scope, {
-    actor: who,
-    calendarId,
-    spaceId: record.spaceId,
-  });
-  if (seriesTarget) {
-    calendarId = seriesTarget.calendarId;
-    calendarPush = context.calendarSync.pushAppointment.bind(context.calendarSync);
-    spaceId = typeof record.spaceId === 'string' && record.spaceId.trim() !== '' ? record.spaceId : undefined;
-  }
+  await refuseGoogleLinkedSeriesRow(context?.calendarSync, first, { actor: who, spaceId: record.spaceId });
   const runInTransaction = bookingTransaction(appointments);
   const advanceOne = async (row) => {
     if (row.status === CANCELLED_STATE) return { row, cancelled: false };
@@ -2409,7 +2324,7 @@ export async function cancelAppointment(context, request) {
   let pushError = null;
   if (calendarPush !== null) {
     try {
-      push = await calendarPush(calendarId, seriesTarget?.sourceKey ?? appointment.sourceKey, { spaceId, actor: who });
+      push = await calendarPush(calendarId, appointment.sourceKey, { spaceId, actor: who });
     } catch (error) {
       const code = typeof error?.code === 'string' && error.code !== ''
         ? error.code
