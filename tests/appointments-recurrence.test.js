@@ -26,6 +26,7 @@ import {
   RECURRENCE_KINDS,
   expandRecurrence,
   recurrenceOptions,
+  recurrenceToRrule,
   validateRecurrence,
 } from '../packages/appointments/src/recurrence.js';
 import {
@@ -363,42 +364,69 @@ test('Conferma di una serie conferma tutte le occorrenze, non solo la testa', as
   assert.deepEqual(service.rows.map((row) => row.status), ['confirmed', 'confirmed', 'confirmed']);
 });
 
-test('con il calendario collegato la serie non si conferma: 400 prima di ogni scrittura', async () => {
+test('bb13ef18: con il calendario collegato la serie arriva intera su Google (un evento con la sua RRULE)', async () => {
   const service = fakeAppointments();
-  const pushes = [];
+  const series = [];
+  const singles = [];
   const context = {
     ...contextFor(service),
     permissionGate: allowGate(),
     calendarSync: {
       async pushAppointment(calendarId, sourceKey, options) {
-        pushes.push({ calendarId, sourceKey, options });
-        return { id: 'g1' };
+        singles.push({ calendarId, sourceKey, options });
+        return { status: 'pushed' };
+      },
+      async pushSeries(calendarId, sourceKey, options) {
+        series.push({ calendarId, sourceKey, options });
+        return { status: 'pushed', eventId: 'g1', sourceKey };
       },
     },
+  };
+  const result = await confirmBooking(context, {
+    ...booking({ recurrence: { kind: 'weekly', count: 3 } }),
+    spaceId: SPACE,
+    confirmed: true,
+    calendar: { calendarId: 'cal-1' },
+  });
+  assert.equal(result.decision, 'booked');
+  assert.equal(result.occurrences.length, 3);
+  assert.equal(result.pushError, null);
+  assert.equal(singles.length, 0, 'la serie non va come singolo evento');
+  assert.equal(series.length, 1, 'una sola spinta per tutta la serie');
+  assert.equal(series[0].sourceKey, result.appointment.sourceKey);
+  assert.equal(series[0].options.recurrence.length, 1);
+  assert.match(series[0].options.recurrence[0], /^RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=[A-Z]{2};COUNT=3$/);
+});
+
+test('bb13ef18: senza pushSeries composto la serie non scrive niente', async () => {
+  const service = fakeAppointments();
+  const context = {
+    ...contextFor(service),
+    permissionGate: allowGate(),
+    calendarSync: { async pushAppointment() { return { status: 'pushed' }; } },
   };
   await assert.rejects(
     confirmBooking(context, {
       ...booking({ recurrence: { kind: 'weekly', count: 3 } }),
       spaceId: SPACE,
       confirmed: true,
-      spaceId: 'space-1', calendar: { calendarId: 'cal-1' },
+      calendar: { calendarId: 'cal-1' },
     }),
-    (error) => {
-      assert.equal(error.code, 'APPOINTMENTS_SERIES_CALENDAR_PENDING');
-      assert.equal(error.status, 400);
-      assert.match(String(error.message), /ricorrenze arrivano presto/);
-      return true;
-    },
+    (error) => error.code === 'APPOINTMENTS_CALENDAR_UNAVAILABLE',
   );
-  assert.equal(service.rows.length, 0, 'nessuna riga scritta quando la serie è collegata');
-  assert.equal(pushes.length, 0, 'nessuna spinta parziale su Google');
-  // Senza calendario la stessa serie si conferma come prima.
-  const plain = await confirmBooking(
-    { ...contextFor(service), permissionGate: allowGate() },
-    { ...booking({ recurrence: { kind: 'weekly', count: 2 } }), spaceId: SPACE, confirmed: true },
-  );
-  assert.equal(plain.decision, 'booked');
-  assert.equal(plain.occurrences.length, 2);
+  assert.equal(service.rows.length, 0, 'nessuna riga scritta');
+});
+
+test('bb13ef18: recurrenceToRrule dice COUNT esatto, giorno e nth del mese', () => {
+  const startsAtMs = Date.parse('2026-12-07T09:00:00.000Z'); // lunedì
+  const endsAtMs = startsAtMs + 3600000;
+  assert.deepEqual(recurrenceToRrule({ startsAtMs, endsAtMs, recurrence: { kind: 'daily', count: 4 } }),
+    ['RRULE:FREQ=DAILY;INTERVAL=1;COUNT=4']);
+  assert.deepEqual(recurrenceToRrule({ startsAtMs, endsAtMs, recurrence: { kind: 'weekly', count: 2 } }),
+    ['RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO;COUNT=2']);
+  assert.deepEqual(recurrenceToRrule({ startsAtMs, endsAtMs, recurrence: { kind: 'monthly', count: 3 } }),
+    ['RRULE:FREQ=MONTHLY;INTERVAL=1;BYDAY=1MO;COUNT=3']);
+  assert.equal(recurrenceToRrule({ startsAtMs, endsAtMs, recurrence: null }), null);
 });
 
 test('repro 0f2ae629 P2-2726: conferma con coda occupata e AI spenta, 409 prima di ogni proposta', async () => {

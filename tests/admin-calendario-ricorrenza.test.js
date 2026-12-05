@@ -210,16 +210,14 @@ test('ricorrenza: senza scelta la claim manda recurrence null', async () => {
   assert.equal(confirms[0].body.recurrence, null, '«Non si ripete» manda null');
 });
 
-test('repro 0f2ae629 P2-2748: con calendario ignoto «Si ripete» è disattivato e Conferma non manda serie', async () => {
+test('bb13ef18: con calendario ignoto «Si ripete» è attivo (decide il server)', async () => {
   // Profilo illeggibile (stub di default): lo stato resta null, la serie non parte.
   const { mount, client } = await openCalendar();
   openManual(mount);
   const select = byName(mount, 'recurrence');
   assert.ok(select, 'la scelta «Si ripete» c’è anche con stato ignoto');
   assert.equal(select.value, 'none', 'resta su «Non si ripete»');
-  assert.equal(select.getAttribute('disabled'), 'disabled', 'le opzioni sono disattivate finché il profilo non conferma');
-  const note = mount.findAll('div').find((node) => node.getAttribute('data-role') === 'recurrence-linked-note');
-  assert.ok(note, 'la riga dice perché');
+  assert.equal(select.getAttribute('disabled'), null, 'le opzioni restano attive');
   await pickCustomerByName(mount, 'Ada');
   const fill = (name, value) => { byName(mount, name).value = value; byName(mount, name).dispatch('input'); };
   fill('date', '2026-11-17');
@@ -235,10 +233,10 @@ test('repro 0f2ae629 P2-2748: con calendario ignoto «Si ripete» è disattivato
   await settle();
   const confirms = client.calls.filter((call) => call.path === '/api/appointments/confirm');
   assert.equal(confirms.length, 1, 'Conferma scrive una volta');
-  assert.equal(confirms[0].body.recurrence, null, 'con stato ignoto il form non manda mai una serie');
+  assert.equal(confirms[0].body.recurrence, null, 'lasciata su «Non si ripete» il form manda null');
 });
 
-test('ricorrenza: con Google collegato «Si ripete» è disattivato e Conferma non manda serie', async () => {
+test('bb13ef18: con Google collegato «Si ripete» è attivo e la serie viaggia nella conferma', async () => {
   const linked = stubClient({
     profile: { member: null, connections: { available: true, items: [{ connector: 'calendar', status: 'connected' }] } },
   });
@@ -247,10 +245,8 @@ test('ricorrenza: con Google collegato «Si ripete» è disattivato e Conferma n
   const select = byName(mount, 'recurrence');
   assert.ok(select, 'la scelta «Si ripete» c’è anche con Google collegato');
   assert.equal(select.value, 'none', 'resta su «Non si ripete»');
-  assert.equal(select.getAttribute('disabled'), 'disabled', 'le opzioni sono disattivate');
-  const note = mount.findAll('div').find((node) => node.getAttribute('data-role') === 'recurrence-linked-note');
-  assert.ok(note, 'la riga dice perché');
-  assert.match(note.textContent, /ricorrenze arrivano presto/);
+  assert.equal(select.getAttribute('disabled'), null, 'le opzioni sono attive con Google collegato');
+  assert.equal(mount.findAll('div').find((node) => node.getAttribute('data-role') === 'recurrence-linked-note'), undefined, 'nessuna riga «arrivano presto»');
   await pickCustomerByName(mount, 'Ada');
   const fill = (name, value) => { byName(mount, name).value = value; byName(mount, name).dispatch('input'); };
   fill('date', '2026-11-17');
@@ -262,9 +258,13 @@ test('ricorrenza: con Google collegato «Si ripete» è disattivato e Conferma n
   const service = byName(mount, 'serviceKey');
   service.value = 'taglio';
   service.dispatch('change');
+  const repeat = byName(mount, 'recurrence');
+  repeat.value = 'weekly';
+  repeat.dispatch('change');
+  await settle(2);
   mount.findAll('button').find((node) => node.textContent === 'Conferma').dispatch('click');
   await settle();
   const confirms = client.calls.filter((call) => call.path === '/api/appointments/confirm');
   assert.equal(confirms.length, 1, 'Conferma scrive una volta');
-  assert.equal(confirms[0].body.recurrence, null, 'con Google collegato il form non manda mai una serie');
+  assert.equal(confirms[0].body.recurrence?.kind, 'weekly', 'con Google collegato la serie settimanale parte');
 });
