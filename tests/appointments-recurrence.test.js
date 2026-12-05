@@ -126,12 +126,12 @@ test('null, undefined e «none» sono «Non si ripete»; un kind ignoto viene ri
   assert.equal(validateRecurrence(null), null);
   assert.equal(validateRecurrence(undefined), null);
   assert.equal(validateRecurrence({ kind: 'none' }), null);
-  for (const kind of ['bogus', 'yearly', 'weekdays', 'custom']) {
+  for (const kind of ['bogus', 'hourly']) {
     assert.throws(() => validateRecurrence({ kind, count: 3 }), (error) => (
       error instanceof ValidationError && error.details?.field === 'recurrence'
     ), `kind ${kind} rifiutato con 400`);
   }
-  assert.deepEqual([...RECURRENCE_KINDS], ['none', 'daily', 'weekly', 'monthly']);
+  assert.deepEqual([...RECURRENCE_KINDS], ['none', 'daily', 'weekly', 'monthly', 'yearly', 'weekdays', 'custom']);
 });
 
 test('count e until insieme vengono rifiutati: o un numero di volte o una data di fine', () => {
@@ -1287,4 +1287,27 @@ test('an unreadable or incoherent batch refuses series cancellation before any w
     );
     assert.deepEqual(service.rows.map(({ status }) => status), ['booked', 'booked', 'booked']);
   }
+});
+
+test('backlog:0f2ae629e09b — annuale, feriali e personalizza si espandono dalla data scelta', () => {
+  const TUE_MS = Date.parse('2026-12-01T16:00:00.000Z'); // martedì 17:00 Roma
+  const day = (slot) => slot.startsAt.slice(0, 10);
+  const yearly = expandRecurrence({ startsAtMs: TUE_MS, endsAtMs: TUE_MS + 3600000, recurrence: { kind: 'yearly', count: 3 } });
+  assert.deepEqual(yearly.map(day), ['2026-12-01', '2027-12-01', '2028-12-01']);
+  const leapMs = Date.parse('2028-02-29T10:00:00.000Z');
+  const leap = expandRecurrence({ startsAtMs: leapMs, endsAtMs: leapMs + 3600000, recurrence: { kind: 'yearly', count: 2 } });
+  assert.deepEqual(leap.map(day), ['2028-02-29', '2032-02-29'], '29 febbraio salta gli anni comuni');
+  const weekdays = expandRecurrence({ startsAtMs: TUE_MS, endsAtMs: TUE_MS + 3600000, recurrence: { kind: 'weekdays', count: 5 } });
+  assert.deepEqual(weekdays.map(day), ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-07']);
+  const custom = expandRecurrence({
+    startsAtMs: TUE_MS, endsAtMs: TUE_MS + 3600000,
+    recurrence: { kind: 'custom', unit: 'week', interval: 2, days: [2, 4], count: 4 },
+  });
+  assert.deepEqual(custom.map(day), ['2026-12-01', '2026-12-03', '2026-12-15', '2026-12-17']);
+  const every3 = expandRecurrence({ startsAtMs: TUE_MS, endsAtMs: TUE_MS + 3600000, recurrence: { kind: 'custom', unit: 'day', interval: 3, until: '2026-12-10' } });
+  assert.deepEqual(every3.map(day), ['2026-12-01', '2026-12-04', '2026-12-07', '2026-12-10']);
+  assert.throws(() => validateRecurrence({ kind: 'custom', unit: 'week', days: [8], count: 2 }), ValidationError);
+  assert.throws(() => validateRecurrence({ kind: 'custom', unit: 'month', days: [2], count: 2 }), ValidationError);
+  assert.throws(() => validateRecurrence({ kind: 'weekdays', interval: 2, count: 2 }), ValidationError);
+  assert.throws(() => validateRecurrence({ kind: 'custom', unit: 'week' }), ValidationError, 'senza fine non si prenota');
 });

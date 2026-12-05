@@ -135,13 +135,16 @@ test('ricorrenza: il form ha «Si ripete» con Non si ripete predefinito e le et
   assert.ok(select, 'la scelta «Si ripete» c’è');
   assert.equal(select.value, 'none', '«Non si ripete» è il predefinito');
   const labels = select.findAll('option').map((node) => node.textContent);
-  assert.deepEqual(labels, [
+  assert.deepEqual(labels.slice(0, 4), [
     'Non si ripete', 'Ogni giorno', 'Ogni settimana di martedì', 'Ogni mese il 3° martedì',
   ], 'la data proposta (domani) dà etichette calcolate');
+  assert.match(labels[4], /^Ogni anno il \d{1,2} [a-z]+$/, 'annuale con la data scelta');
+  assert.deepEqual(labels.slice(5), ['Tutti i giorni feriali (lun-ven)', 'Personalizza…']);
   byName(mount, 'date').value = '';
   byName(mount, 'date').dispatch('input');
   assert.deepEqual(select.findAll('option').map((node) => node.textContent), [
-    'Non si ripete', 'Ogni giorno', 'Ogni settimana', 'Ogni mese',
+    'Non si ripete', 'Ogni giorno', 'Ogni settimana', 'Ogni mese', 'Ogni anno',
+    'Tutti i giorni feriali (lun-ven)', 'Personalizza…',
   ], 'senza data, etichette neutre');
   byName(mount, 'date').value = '2026-11-17';
   byName(mount, 'date').dispatch('input');
@@ -267,4 +270,38 @@ test('ricorrenza: con Google collegato «Si ripete» è disattivato e Conferma n
   const confirms = client.calls.filter((call) => call.path === '/api/appointments/confirm');
   assert.equal(confirms.length, 1, 'Conferma scrive una volta');
   assert.equal(confirms[0].body.recurrence, null, 'con Google collegato il form non manda mai una serie');
+});
+
+test('ricorrenza: «Personalizza…» manda intervallo, giorni e fine scelti nella claim', async () => {
+  const { mount, client } = await openCalendar(notLinkedClient());
+  openManual(mount);
+  await pickCustomerByName(mount, 'Ada');
+  const fill = (name, value) => { byName(mount, name).value = value; byName(mount, name).dispatch('input'); };
+  fill('date', '2026-11-17');
+  fill('start', '17:00');
+  fill('end', '18:00');
+  const person = byName(mount, 'teamMemberId');
+  person.value = person.findAll('option').find((node) => node.getAttribute('value') !== '').getAttribute('value');
+  person.dispatch('change');
+  const service = byName(mount, 'serviceKey');
+  service.value = 'taglio';
+  service.dispatch('change');
+  const repeat = byName(mount, 'recurrence');
+  repeat.value = 'custom';
+  repeat.dispatch('change');
+  await settle(2);
+  const interval = byName(mount, 'recurrenceInterval');
+  interval.value = '2';
+  interval.dispatch('input');
+  const days = mount.findAll('input').filter((node) => node.getAttribute('name') === 'recurrenceDay');
+  assert.equal(days.length, 7, 'sette giorni della settimana');
+  for (const index of [1, 3]) { days[index].checked = true; days[index].dispatch('change'); }
+  const count = byName(mount, 'recurrenceCount');
+  count.value = '5';
+  count.dispatch('input');
+  mount.findAll('button').find((node) => node.textContent === 'Conferma').dispatch('click');
+  await settle();
+  const confirms = client.calls.filter((call) => call.path === '/api/appointments/confirm');
+  assert.equal(confirms.length, 1);
+  assert.deepEqual(confirms[0].body.recurrence, { kind: 'custom', interval: 2, unit: 'week', days: [2, 4], count: 5 });
 });
