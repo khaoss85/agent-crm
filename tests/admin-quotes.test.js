@@ -1248,3 +1248,27 @@ test('195568752d35: the detail exit row separates the offer and list links with 
   assert.ok(noOfferBack && noOfferList, 'the exit row stays even when the offer is unreadable');
   assert.equal(noOfferBack.nextSibling, noOfferList, 'the list still follows the way back with no node between');
 });
+
+test('d56122ee2844 AC-1 repro: after add-line only the lines and totals repaint, at most 2 reads, same article node', async () => {
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const client = stubClient({ lines: [LINE], entries: [ENTRY] });
+  const view = createQuoteView({ doc, mount, client });
+  await view.renderQuoteDetail('q1');
+  const article = mount.findAll('article')[0];
+  const side = mount.findAll('aside')[0];
+  assert.ok(article && side, 'the sheet and the side column are there');
+  const before = client.calls.length;
+  const addPanel = mount.findAll('div').find((node) => (node.getAttribute('class') ?? '') === 'quote-add-line');
+  await addPanel.__add();
+  const after = client.calls.slice(before);
+  assert.equal(after.filter((call) => call.method === 'POST').length, 1, 'the write went out once');
+  const reads = after.filter((call) => call.method === 'GET');
+  assert.ok(reads.length <= 2, `at most 2 reads after a write, got ${reads.map((call) => call.path).join(' | ')}`);
+  assert.ok(reads.every((call) => /quote-line|quote\/records\/q1/.test(call.path)), 'only quote and quote-line are read');
+  assert.equal(mount.findAll('article')[0], article, 'the sheet node is the same after the write');
+  assert.equal(mount.findAll('aside')[0], side, 'the side column node is the same after the write');
+  assert.ok(mount.textContent.includes('Enterprise Plan'), 'the lines are repainted');
+  const addButton = mount.findAll('button').find((node) => node.textContent === 'Aggiungi riga');
+  assert.ok(addButton && addButton.disabled !== true, 'controls are enabled again');
+});

@@ -625,7 +625,7 @@ export function createQuoteView(deps) {
     // Design (Dan 06/11): the quote reads as a small, tidy document — the
     // issuing space, who it is for, what it includes and what it costs — with
     // the workflow (approval, signature, history) in a side column.
-    const totals = parseTotals(quote.totalsJson);
+    let totals = parseTotals(quote.totalsJson);
     const page = el('div', 'bo-quote');
     page.setAttribute('data-status', quote.status);
     const sheet = el('article', 'bo-quote-sheet');
@@ -647,19 +647,28 @@ export function createQuoteView(deps) {
     heroWords.appendChild(meta);
     hero.appendChild(heroWords);
     const heroTotal = el('div', 'bo-quote-hero-total');
-    const valuedOneTime = groupHasValue(totals.oneTimeTotal) ? totals.oneTimeTotal : null;
-    const valuedRecurring = totals.recurringTotals.filter(groupHasValue);
-    const lead = valuedOneTime ?? valuedRecurring[0] ?? null;
-    if (lead !== null) {
-      heroTotal.appendChild(el('span', 'bo-quote-amount', money(lead.netAmountCents, lead.currency ?? quote.currency)));
-      heroTotal.appendChild(el('span', 'bo-quote-amount-note', valuedOneTime
-        ? 'una tantum, netto'
-        : `ogni ${lead.intervalCount} ${periodLabel(lead.intervalCount, lead.interval)}, netto`));
-      if (valuedOneTime && valuedRecurring.length > 0) {
-        const next = valuedRecurring[0];
-        heroTotal.appendChild(el('span', 'bo-quote-amount-note', `+ ${money(next.netAmountCents, next.currency ?? quote.currency)} ogni ${next.intervalCount} ${periodLabel(next.intervalCount, next.interval)}`));
+    const emptyNode = (node) => {
+      while (node.childNodes.length > 0) node.removeChild(node.childNodes[0]);
+    };
+    // backlog:d56122ee2844: la cifra grande si ridisegna da sola dopo una
+    // scrittura sulle righe (stesso nodo, figli nuovi).
+    const paintHeroTotal = () => {
+      emptyNode(heroTotal);
+      const valuedOneTime = groupHasValue(totals.oneTimeTotal) ? totals.oneTimeTotal : null;
+      const valuedRecurring = totals.recurringTotals.filter(groupHasValue);
+      const lead = valuedOneTime ?? valuedRecurring[0] ?? null;
+      if (lead !== null) {
+        heroTotal.appendChild(el('span', 'bo-quote-amount', money(lead.netAmountCents, lead.currency ?? quote.currency)));
+        heroTotal.appendChild(el('span', 'bo-quote-amount-note', valuedOneTime
+          ? 'una tantum, netto'
+          : `ogni ${lead.intervalCount} ${periodLabel(lead.intervalCount, lead.interval)}, netto`));
+        if (valuedOneTime && valuedRecurring.length > 0) {
+          const next = valuedRecurring[0];
+          heroTotal.appendChild(el('span', 'bo-quote-amount-note', `+ ${money(next.netAmountCents, next.currency ?? quote.currency)} ogni ${next.intervalCount} ${periodLabel(next.intervalCount, next.interval)}`));
+        }
       }
-    }
+    };
+    paintHeroTotal();
     hero.appendChild(heroTotal);
     sheet.appendChild(hero);
     mount.removeChild(status);
@@ -671,45 +680,87 @@ export function createQuoteView(deps) {
     // SEPARATELY — unlike periods are never summed, and no ARR/MRR/TCV is
     // derived (contract term and normalization are not modeled).
     const totalsPanel = el('div', 'quote-totals');
-    totalsPanel.setAttribute('data-recurring-groups', String(totals.recurringTotals.length));
-    totalsPanel.appendChild(el('h3', undefined, 'Totale'));
-    const totalRow = (label, group, vatEntry) => {
-      const row = el('p', 'quote-total-row');
-      row.setAttribute('data-total', label);
-      row.appendChild(el('span', 'quote-total-label', `${label}: `));
-      const currency = group.currency ?? quote.currency;
-      // List price and discount only when a discount exists: «sconto 0 €»
-      // told the owner nothing.
-      const discounted = Number(group.discountAmountCents ?? 0) > 0
-        ? ` (listino ${money(group.listAmountCents, currency)}, sconto ${money(group.discountAmountCents, currency)})`
-        : '';
-      const value = el('span', 'quote-total-value');
-      value.appendChild(el('strong', undefined, money(group.netAmountCents, currency)));
-      value.appendChild(el('span', 'quote-total-detail', ` netto${discounted}${vatText(vatEntry, currency, totals.vatRateBps)}`));
-      row.appendChild(value);
-      totalsPanel.appendChild(row);
+    const paintTotals = () => {
+      emptyNode(totalsPanel);
+      totalsPanel.setAttribute('data-recurring-groups', String(totals.recurringTotals.length));
+      totalsPanel.appendChild(el('h3', undefined, 'Totale'));
+      const valuedOneTime = groupHasValue(totals.oneTimeTotal) ? totals.oneTimeTotal : null;
+      const totalRow = (label, group, vatEntry) => {
+        const row = el('p', 'quote-total-row');
+        row.setAttribute('data-total', label);
+        row.appendChild(el('span', 'quote-total-label', `${label}: `));
+        const currency = group.currency ?? quote.currency;
+        const discounted = Number(group.discountAmountCents ?? 0) > 0
+          ? ` (listino ${money(group.listAmountCents, currency)}, sconto ${money(group.discountAmountCents, currency)})`
+          : '';
+        const value = el('span', 'quote-total-value');
+        value.appendChild(el('strong', undefined, money(group.netAmountCents, currency)));
+        value.appendChild(el('span', 'quote-total-detail', ` netto${discounted}${vatText(vatEntry, currency, totals.vatRateBps)}`));
+        row.appendChild(value);
+        totalsPanel.appendChild(row);
+      };
+      // The Totale panel names only valued groups, like the hero above: a
+      // zero-valued group is an unpriced component, never a «0 €» row.
+      if (valuedOneTime !== null) totalRow('Una tantum', valuedOneTime, totals.vat?.oneTime ?? null);
+      totals.recurringTotals.forEach((group, index) => {
+        if (!groupHasValue(group)) return;
+        totalRow(`Ricorrente ogni ${group.intervalCount} ${periodLabel(group.intervalCount, group.interval)}`, group, totals.vat?.recurring?.[index] ?? null);
+      });
+      if (valuedOneTime === null && !totals.recurringTotals.some(groupHasValue)) {
+        totalsPanel.appendChild(el('p', 'empty', 'Ancora nessuna riga.'));
+      }
+      totalsPanel.appendChild(el('p', 'quote-totals-note', 'Una tantum e importi ricorrenti restano separati: non si sommano tra loro.'));
     };
-    // The Totale panel names only valued groups, like the hero above: a
-    // zero-valued group is an unpriced component, never a «0 €» row.
-    if (valuedOneTime !== null) totalRow('Una tantum', valuedOneTime, totals.vat?.oneTime ?? null);
-    totals.recurringTotals.forEach((group, index) => {
-      if (!groupHasValue(group)) return;
-      totalRow(`Ricorrente ogni ${group.intervalCount} ${periodLabel(group.intervalCount, group.interval)}`, group, totals.vat?.recurring?.[index] ?? null);
-    });
-    if (valuedOneTime === null && !totals.recurringTotals.some(groupHasValue)) {
-      totalsPanel.appendChild(el('p', 'empty', 'Ancora nessuna riga.'));
-    }
-    totalsPanel.appendChild(el('p', 'quote-totals-note', 'Una tantum e importi ricorrenti restano separati: non si sommano tra loro.'));
+    paintTotals();
 
     const errorLine = el('small', 'field-error', '');
     side.appendChild(errorLine);
     const busy = [];
-    const withBusy = async (fn) => {
+    const PARTIAL = { partial: true };
+    // backlog:d56122ee2844: dopo add-line, update-line e remove-line si
+    // rileggono solo il preventivo e le sue righe (2 letture) e si ridisegnano
+    // elenco righe, totali e cifra grande: schermata, schede e pannello
+    // laterale restano gli stessi nodi.
+    const refreshLines = async () => {
+      const quoteRead = client.request(`/api/modules/quote/records/${encodeURIComponent(quoteId)}`);
+      quoteRead.catch(() => {});
+      const lineRead = fetchLinked('quote-line', 'quoteId', quoteId);
+      lineRead.catch(() => {});
+      let freshQuote;
+      let lineAnswer;
+      try {
+        freshQuote = await quoteRead;
+        lineAnswer = await lineRead;
+      } catch (error) {
+        // Rilettura fallita: frase onesta in riga, poi si rilancia perché
+        // withBusy riattivi i controlli (arbitrato giro 2, P1).
+        errorLine.textContent = humanReadError(error, { failed: 'Preventivo non leggibile. Riprova più tardi.' });
+        throw error;
+      }
+      if (token !== renderToken) return;
+      if (freshQuote.status !== quote.status) {
+        // Lo stato è cambiato dall'altra parte: serve la pagina intera.
+        await renderQuoteDetail(quoteId, { keep: true, from: entryFrom });
+        return;
+      }
+      quote = freshQuote;
+      lines = lineAnswer.rows
+        .filter((line) => line.quoteId === quote.id && line.removed === false)
+        .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+      totals = parseTotals(quote.totalsJson);
+      paintLines();
+      paintTotals();
+      paintHeroTotal();
+    };
+    const withBusy = async (fn, options = {}) => {
       for (const control of busy) control.disabled = true;
       errorLine.textContent = '';
       try {
         await fn();
-        await renderQuoteDetail(quoteId, { keep: true, from: entryFrom }); // re-render from server state
+        if (options.partial === true) {
+          await refreshLines();
+          for (const control of busy) control.disabled = false;
+        } else await renderQuoteDetail(quoteId, { keep: true, from: entryFrom }); // re-render from server state
       } catch (error) {
         // La rilettura keep:true fallita ha già scritto il messaggio onesto
         // in riga prima di rilanciare: non coprirlo con il testo grezzo.
@@ -725,6 +776,17 @@ export function createQuoteView(deps) {
 
     // Draft lines with controlled edit/remove.
     const linesPanel = el('div', 'quote-lines');
+    let lineControls = [];
+    const paintLines = () => {
+    // backlog:d56122ee2844: dopo una scrittura si ridisegna solo questo
+    // pannello (stesso nodo, figli nuovi): i vecchi bottoni escono dai
+    // controlli occupati, quelli nuovi entrano.
+    for (const control of lineControls) {
+      const at = busy.indexOf(control);
+      if (at >= 0) busy.splice(at, 1);
+    }
+    lineControls = [];
+    emptyNode(linesPanel);
     linesPanel.appendChild(el('h3', undefined, lines.length === 1 ? 'Cosa include' : `Cosa include · ${lines.length} voci`));
     if (lines.length === 0) linesPanel.appendChild(el('p', 'quote-lines-empty', 'Ancora nessuna voce in questo preventivo.'));
     for (const line of lines) {
@@ -781,16 +843,17 @@ export function createQuoteView(deps) {
         const updateButton = el('button', undefined, 'Aggiorna');
         const removeButton = el('button', undefined, 'Rimuovi');
         busy.push(updateButton, removeButton);
+        lineControls.push(updateButton, removeButton);
         updateButton.addEventListener('click', () => uiBusy(updateButton, 'Aggiorno…', () => withBusy(() => act('update-line', {
           lineId: line.id,
           quantity: Number(quantityInput.value),
           discountBps: discountFrom(discountInput),
           expectedRevision: quote.draftRevision,
-        }))));
+        }), PARTIAL)));
         removeButton.addEventListener('click', () => uiBusy(removeButton, 'Rimuovo…', () => withBusy(() => act('remove-line', {
           lineId: line.id,
           expectedRevision: quote.draftRevision,
-        }))));
+        }), PARTIAL)));
         const edit = el('div', 'quote-line-edit');
         edit.appendChild(labelled('Quantità', quantityInput));
         if (flatOnly) edit.appendChild(el('small', 'muted', 'Quota fissa: la quantità non cambia il prezzo.'));
@@ -798,12 +861,14 @@ export function createQuoteView(deps) {
         edit.appendChild(updateButton);
         edit.appendChild(removeButton);
         row.appendChild(edit);
-        row.__update = () => withBusy(() => act('update-line', { lineId: line.id, quantity: Number(quantityInput.value), discountBps: discountFrom(discountInput), expectedRevision: quote.draftRevision }));
+        row.__update = () => withBusy(() => act('update-line', { lineId: line.id, quantity: Number(quantityInput.value), discountBps: discountFrom(discountInput), expectedRevision: quote.draftRevision }), PARTIAL);
         row.__quantity = quantityInput;
         row.__discount = discountInput;
       }
       linesPanel.appendChild(row);
     }
+    };
+    paintLines();
     sheet.appendChild(linesPanel);
     sheet.appendChild(totalsPanel);
 
@@ -885,7 +950,7 @@ export function createQuoteView(deps) {
           discountBps: discountFrom(discountInput),
           expectedRevision: quote.draftRevision,
         });
-      });
+      }, PARTIAL);
       addButton.addEventListener('click', () => uiBusy(addButton, 'Aggiungo…', sendAddLine));
       addPanel.appendChild(labelled('Pacchetto', entrySelect));
       addPanel.appendChild(labelled('Quantità', quantityInput));
