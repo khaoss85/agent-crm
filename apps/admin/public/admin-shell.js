@@ -464,9 +464,9 @@ export function readStoredSpaces(storage) {
       .map((entry) => ({
         id: entry.id,
         name: entry.name,
-        initials: typeof entry.initials === 'string' && entry.initials !== ''
-          ? entry.initials.slice(0, 2).toUpperCase()
-          : spaceInitialsFor(entry.name),
+        // backlog:44f7bfe8: older mounts cached initials from the first two
+        // letters. Use the same name rule even when the profile omits a space.
+        initials: spaceInitialsFor(entry.name),
       }));
   } catch {
     return [];
