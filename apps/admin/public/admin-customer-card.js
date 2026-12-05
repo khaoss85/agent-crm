@@ -4371,7 +4371,8 @@ export function createCustomerCardView(deps) {
               enriched(box, fresh, reload, null, ctx, null);
             }
             if (before === after) {
-              toast('Non ci sono messaggi da cui estrarre: l\u2019AI parte dai messaggi del cliente.', true);
+              // Backlog 612317ae: an information, not an error (no red).
+              toast('Non ci sono messaggi da cui estrarre: l\u2019AI parte dai messaggi del cliente.');
             } else {
               toast('Dati aggiornati');
             }
@@ -4381,7 +4382,17 @@ export function createCustomerCardView(deps) {
           }
           return undefined;
         }
-        return uiBusy(refresh, 'Estraggo…', async () => {
+        // Backlog 612317ae: one state while the run flies — the paragraph
+        // below reads «Estraggo…», the button keeps its name and the empty
+        // state («Nessun dato arricchito ancora») steps aside.
+        const emptyNodes = [];
+        for (const node of Array.from(box.childNodes ?? [])) {
+          if (node.getAttribute?.('data-enrich-empty') === 'true') {
+            node.setAttribute('hidden', '');
+            emptyNodes.push(node);
+          }
+        }
+        return uiBusy(refresh, 'Aggiorna', async () => {
         busy = true;
         // The paint this click was painted on: landing anywhere else means
         // a repaint detached this box while the run flew.
@@ -4479,6 +4490,7 @@ export function createCustomerCardView(deps) {
             toast(before === after ? 'Nessun dato nuovo' : 'Dati aggiornati');
           }
         } finally {
+          for (const node of emptyNodes) node.removeAttribute?.('hidden');
           release();
         }
         });
@@ -4519,11 +4531,19 @@ export function createCustomerCardView(deps) {
     const pending = Array.isArray(proposals) ? proposals
       : runKey !== null ? enrichmentProposals.get(runKey) ?? [] : [];
     if (items.length === 0 && pending.length === 0) {
-      box.appendChild(el('p', 'bo-muted', 'Nessun dato arricchito ancora'));
+      // Backlog 612317ae: while an extract run flies (a repaint kept its
+      // «Estraggo…») the empty state is not painted beside it.
+      const extractFlying = runKey !== null && enrichmentRuns.get(runKey)?.kind === 'extract';
+      if (extractFlying) return;
+      const emptyLine = el('p', 'bo-muted', 'Nessun dato arricchito ancora');
+      emptyLine.setAttribute('data-enrich-empty', 'true');
+      box.appendChild(emptyLine);
       // Restyle 19/11 (7de82665ac2a): the empty state says what the AI does.
       if (typeof extract === 'function') {
-        box.appendChild(el('p', 'bo-muted bo-scheda-enrich-hint',
-          'Con «Aggiorna» l’AI legge i messaggi di questo cliente e propone nome, ruolo, azienda e telefono, ognuno con la sua fonte.'));
+        const hint = el('p', 'bo-muted bo-scheda-enrich-hint',
+          'Con «Aggiorna» l’AI legge i messaggi di questo cliente e propone nome, ruolo, azienda e telefono, ognuno con la sua fonte.');
+        hint.setAttribute('data-enrich-empty', 'true');
+        box.appendChild(hint);
       }
       return;
     }
@@ -4978,7 +4998,9 @@ export function createCustomerCardView(deps) {
           mark.setAttribute('aria-hidden', 'true');
           row.appendChild(mark);
           const paper = el('div', 'bo-scheda-note-paper');
-          paper.appendChild(el('p', 'bo-scheda-entry-head', item.title));
+          // Backlog 612317ae: the row reads the hour it happened, like notes.
+          const bookedAt = timeParts(item?.occurredAt);
+          paper.appendChild(el('p', 'bo-scheda-entry-head', bookedAt ? `${item.title} · ${bookedAt}` : item.title));
           row.appendChild(paper);
           list.appendChild(row);
           continue;
@@ -4989,7 +5011,8 @@ export function createCustomerCardView(deps) {
           mark.setAttribute('aria-hidden', 'true');
           row.appendChild(mark);
           const paper = el('div', 'bo-scheda-note-paper');
-          paper.appendChild(el('p', 'bo-scheda-entry-head', item.title));
+          const cancelledAt = timeParts(item?.occurredAt);
+          paper.appendChild(el('p', 'bo-scheda-entry-head', cancelledAt ? `${item.title} · ${cancelledAt}` : item.title));
           if (item.reason) paper.appendChild(el('p', 'bo-scheda-note-body', `Motivo: ${item.reason}`));
           row.appendChild(paper);
           list.appendChild(row);
