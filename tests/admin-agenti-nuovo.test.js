@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 import { enforceAdminWriteGate } from './helpers/admin-strict-client.js';
 import { createFakeDocument, createMount } from './helpers/fake-dom.js';
 import {
-  AGENT_CAP_USE_CARD_NOTE,
   AGENT_COST_NEEDED_NOTE,
   AGENT_NAME_TAKEN_NOTE,
   NEW_AGENT_PENDING_NOTE,
@@ -307,21 +306,65 @@ test('un agente con tetto: la card chiede il costo di un giro prima di affidare,
   assert.ok(mount.textContent.includes('Incarico dato a Auguri'));
 });
 
-test('@nome trova anche un agente scritto a mano; con un tetto la barra ⌘K manda alla card invece di scrivere', async () => {
+test('@nome trova anche un agente scritto a mano', () => {
   const plain = { ...AUGURI, spendingCapCents: undefined };
   const found = findMentionedAgent('@auguri ogni lunedì fai gli auguri', [RIAGGANCIO, plain]);
   assert.equal(found?.agent?.sourceKey, AUGURI.sourceKey);
   assert.equal(found?.instruction, 'ogni lunedì fai gli auguri');
+});
+
+async function cappedBar(text) {
   const doc = createFakeDocument();
   const mount = createMount();
   const client = driveClient({ agents: [RIAGGANCIO, AUGURI] });
-  const panel = createAssistantPanel({ doc, mount, client, navigate: () => {}, notify: () => {}, spaceId: () => 'presti' });
-  await panel.open('oggi', null, null, '@Auguri ogni lunedì fai gli auguri');
+  const seen = [];
+  const panel = createAssistantPanel({ doc, mount, client, navigate: (hash) => seen.push(hash), notify: () => {}, spaceId: () => 'presti' });
+  await panel.open('oggi', null, null, text);
   await flush();
-  assert.equal(panel.getState().mentionStatus, 'capped');
-  assert.ok(mount.textContent.includes(AGENT_CAP_USE_CARD_NOTE));
-  assert.ok(mount.querySelector('a[href="#/agenti"]'));
-  assert.equal(posts(client, '/api/agents/assign').length, 0, 'niente scrittura destinata al rifiuto');
+  return { mount, client, panel, seen };
+}
+
+test('a391aa36c661: @nome di un agente con tetto propone il costo stimato e un clic dà l’incarico, «in attesa del motore»', async () => {
+  const { mount, client, panel } = await cappedBar('@Auguri ogni lunedì fai gli auguri');
+  assert.equal(panel.getState().mentionStatus, 'confirm');
+  assert.equal(mount.querySelector('input[data-field="agent-cost"]').value, '1', 'un decimo del tetto da 10 €');
+  assert.equal(posts(client, '/api/agents/assign').length, 0, 'prima del clic non scrive');
+  mount.querySelector('button[data-action="agent-assign"]').dispatch('click', {});
+  await flush();
+  const sent = posts(client, '/api/agents/assign');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].body.costPerRunCents, 100);
+  assert.ok(mount.textContent.includes('In attesa del motore'));
+  assert.ok(!mount.textContent.includes('Fatto:'));
+});
+
+test('a391aa36c661: il costo scritto nella frase vale come stima; un costo svuotato non scrive', async () => {
+  const { mount, client } = await cappedBar('@Auguri tetto ogni lunedì auguri, costa 0,30 euro');
+  const input = mount.querySelector('input[data-field="agent-cost"]');
+  assert.equal(input.value, '0,3');
+  input.value = '';
+  input.dispatch('input', {});
+  mount.querySelector('button[data-action="agent-assign"]').dispatch('click', {});
+  await flush();
+  assert.equal(posts(client, '/api/agents/assign').length, 0);
+  assert.ok(mount.textContent.includes(AGENT_COST_NEEDED_NOTE));
+});
+
+test('a391aa36c661: «Apri Agenti →» porta alla card con la frase già scritta', async () => {
+  const { mount, seen } = await cappedBar('@Auguri ogni lunedì fai gli auguri');
+  const link = mount.querySelector('a[href="#/agenti"]');
+  assert.ok(link.textContent.includes('Apri Agenti →'));
+  link.dispatch('click', { preventDefault() {} });
+  assert.deepEqual(seen, ['#/agenti']);
+  const doc = createFakeDocument();
+  const page = createMount();
+  const view = createAgentiView({ doc, mount: page, client: driveClient({ agents: [RIAGGANCIO, AUGURI] }), spaceId: () => 'presti', now: () => NOW, setTimer: () => null, clearTimer: () => {} });
+  await view.render();
+  await flush();
+  const card = page.querySelector(`article[data-agent="${AUGURI.sourceKey}"]`);
+  assert.equal(page.querySelector(`input[name="talk-${AUGURI.sourceKey}"]`).value, "ogni lunedì fai gli auguri");
+  assert.equal(page.querySelector(`input[name="cost-${AUGURI.sourceKey}"]`).value, "1");
+  assert.ok(card);
 });
 
 test('senza lettura del catalogo la card non inventa niente: resta «Attivo»', () => {

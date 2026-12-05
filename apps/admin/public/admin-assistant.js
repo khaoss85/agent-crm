@@ -27,11 +27,11 @@
 // navigation into the thread and always needs an explicit per-action
 // confirmation first.
 
-import { formatMinorUnits } from './admin-core.js';
+import { formatMinorUnits, parseEuroToCents } from './admin-core.js';
 import { bindAdminMutations, issueAdminKey } from './admin-submission.js';
 import {
-  AGENT_CAP_USE_CARD_NOTE, PHRASE_UNCLEAR_NOTE, assignAttempt, assignErrorText, assignToAgent, describeSchedule, findMentionedAgent,
-  isPhraseUnclear, loadSpaceAgents,
+  PHRASE_UNCLEAR_NOTE, assignAttempt, assignErrorText, assignToAgent, describeSchedule, findMentionedAgent,
+  isPhraseUnclear, loadSpaceAgents, agentHasEngine, estimateRunCents, setAgentPrefill, AGENT_COST_NEEDED_NOTE, AGENT_WAIT_ENGINE_DONE,
 } from './admin-agenti.js';
 import { callOutcomeLabel, italianDateTime, plural, romeClock } from './admin-labels.js';
 import { messagePreview } from './admin-message-preview.js';
@@ -2402,9 +2402,14 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
         // agents). The card says why and offers «Riprendi» instead.
         state.mention = { typed, status: 'paused', agent: found.agent, instruction: found.instruction, space };
       } else if (Number.isInteger(found.agent.spendingCapCents)) {
-        // backlog:1f7cb20d3c30: a capped agent needs the cost of one run,
-        // which this bar does not ask — never a post bound to refuse.
-        state.mention = { typed, status: 'capped', agent: found.agent, space };
+        // backlog:a391aa36c661: a capped agent needs the cost of one run.
+        // The bar proposes an estimate (the phrase's own, else a tenth of
+        // the cap) and one click confirms it — never a dead end.
+        const cents = estimateRunCents(found.instruction, found.agent.spendingCapCents);
+        state.mention = {
+          typed, status: 'confirm', agent: found.agent, instruction: found.instruction, space,
+          capped: true, cost: String(cents / 100).replace('.', ','),
+        };
       } else {
         state.mention = { typed, status: 'confirm', agent: found.agent, instruction: found.instruction, space };
       }
@@ -2434,18 +2439,34 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
         return;
       }
     }
+    let costPerRunCents = 0;
+    if (mention.capped === true) {
+      const cents = parseEuroToCents(String(mention.cost ?? ''));
+      if (cents === null || cents <= 0) {
+        mention.error = AGENT_COST_NEEDED_NOTE;
+        render();
+        return;
+      }
+      costPerRunCents = cents;
+    }
+    mention.error = '';
     mention.busy = true;
     mention.once = once;
     // Review #661 P1: one intent keeps one sourceKey and key across retries.
     pendingAttempt = assignAttempt(pendingAttempt, {
-      spaceId: mention.space, agentSourceKey: mention.agent.sourceKey, phrase: mention.instruction,
+      spaceId: mention.space, agentSourceKey: mention.agent.sourceKey, phrase: mention.instruction, costPerRunCents,
     });
     render();
     try {
       const made = await assignToAgent(bound(), pendingAttempt, { once });
       pendingAttempt = null;
       mention.status = 'done';
-      mention.message = `Fatto: ${mention.agent.name} ha l’incarico «${mention.instruction}» (${made ? describeSchedule(made).toLowerCase() : 'registrato'}).`;
+      const when = made ? describeSchedule(made).toLowerCase() : 'registrato';
+      // backlog:a391aa36c661: no engine → the incarico waits; never «Fatto».
+      const engine = await agentHasEngine(bound(), mention.space, mention.agent.sourceKey);
+      mention.message = engine === false
+        ? `Incarico dato a ${mention.agent.name}: «${mention.instruction}» (${when}). In attesa del motore. ${AGENT_WAIT_ENGINE_DONE}`
+        : `Fatto: ${mention.agent.name} ha l’incarico «${mention.instruction}» (${when}).`;
       // A card cancelled meanwhile stays quiet (review #661 P3).
       if (state.mention === mention) notify(`Incarico dato a ${mention.agent.name}`);
     } catch (error) {
@@ -2491,11 +2512,18 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
     }
   }
 
-  function agentsLink() {
-    const link = el(doc, 'a', 'bo-assistant-source-link', 'Apri Agenti');
+  /** @param {any} [mention] with an instruction, the card opens with the phrase already written */
+  function agentsLink(mention = null) {
+    const link = el(doc, 'a', 'bo-assistant-source-link', mention ? 'Apri Agenti →' : 'Apri Agenti');
     link.setAttribute('href', '#/agenti');
     link.addEventListener('click', (event) => {
       if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      if (mention && mention.agent && typeof mention.instruction === 'string' && mention.instruction !== '') {
+        setAgentPrefill(mention.agent.sourceKey, {
+          text: mention.instruction,
+          ...(mention.capped === true && typeof mention.cost === 'string' ? { cost: mention.cost } : {}),
+        });
+      }
       navigate('#/agenti');
     });
     return link;
@@ -2536,10 +2564,6 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
         box.appendChild(chips);
         break;
       }
-      case 'capped':
-        say(AGENT_CAP_USE_CARD_NOTE);
-        box.appendChild(agentsLink());
-        break;
       case 'paused': {
         say(`${mention.agent.name} è in pausa: riattivalo per dargli un incarico.`);
         if (typeof mention.error === 'string' && mention.error !== '') {
@@ -2572,6 +2596,22 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
       case 'unclear': {
         say(`Incarico per ${mention.agent.name}: «${shortText(mention.instruction, 200)}»`);
         if (mention.status === 'unclear') say(PHRASE_UNCLEAR_NOTE);
+        if (mention.capped === true) {
+          // backlog:a391aa36c661: the estimated cost of one run, editable.
+          say('Questo agente ha un tetto di spesa: costo stimato di un giro, in euro (puoi cambiarlo).');
+          const cost = el(doc, 'input', 'bo-assistant-cost');
+          cost.setAttribute('type', 'text');
+          cost.setAttribute('inputmode', 'decimal');
+          cost.setAttribute('aria-label', 'Costo stimato di un giro, in euro');
+          cost.setAttribute('data-field', 'agent-cost');
+          cost.value = String(mention.cost ?? '');
+          cost.disabled = mention.busy === true;
+          cost.addEventListener('input', () => { mention.cost = String(cost.value ?? ''); });
+          box.appendChild(cost);
+          if (typeof mention.error === 'string' && mention.error !== '') {
+            box.appendChild(el(doc, 'p', 'bo-assistant-error', mention.error));
+          }
+        }
         const actions = el(doc, 'div', 'bo-assistant-actions');
         const go = el(doc, 'button', 'bo-assistant-confirm', mention.status === 'unclear'
           ? 'Fallo una volta, adesso'
@@ -2587,6 +2627,7 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
         cancel.addEventListener('click', () => { state.mention = null; render(); });
         actions.appendChild(cancel);
         box.appendChild(actions);
+        if (mention.capped === true) box.appendChild(agentsLink(mention));
         break;
       }
       case 'done':
