@@ -2255,8 +2255,9 @@ select.bo-spazi-input { flex: none; }
 button.catalog-ai-open { border-color: var(--agent-line); background: var(--agent-card); color: var(--agent-ink); }
 button.catalog-ai-open:hover { border-color: var(--agent-ink); }
 .catalog-create-form { display: grid; gap: 6px; }
-.catalog-create-label { font-size: 12px; color: var(--muted); }
-.catalog-create-form input { font-size: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); padding: 6px 10px; max-width: 220px; }
+/* backlog:2b72adf6f5c8: fields and labels come from the shared ui-field / ui-label (same height as Profilo and Spazi e accessi). */
+.catalog-create-label:not(.ui-label) { font-size: 12px; color: var(--muted); }
+.catalog-create-form input:not(.ui-field) { font-size: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); padding: 6px 10px; max-width: 220px; }
 /* backlog:0bbd62834c5a: the open AI voice takes the bar's width, the sentence field reads its placeholder whole. */
 /* The button stays in the bar's row; the field opens on its own row below, sentence and «Proponi» side by side. */
 .catalog-create-wrap[data-open="true"] { display: contents; }

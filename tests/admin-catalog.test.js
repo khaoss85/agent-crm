@@ -1705,3 +1705,27 @@ test('backlog:252cabdf2350: the Fonte column names the listino, never its slug',
   assert.ok(labels.includes('Presti listino'), 'the Fonte menu offers the readable name');
   assert.ok(!labels.some((label) => label.includes('presti-listino')), 'the Fonte menu shows no slug');
 });
+
+// backlog:2b72adf6f5c8 (prova Mac 18/11): the Aggiungi prodotto fields were
+// 30 px tall with small labels; they use the shared Settings field and label.
+test('2b72adf6f5c8: Aggiungi prodotto fields and labels use the shared ui-field / ui-label', async () => {
+  const { readFileSync } = await import('node:fs');
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const view = createCatalogView({ doc, mount, client: stubClient() });
+  await view.renderTable({});
+  clickButton(mount, 'Aggiungi prodotto');
+  const names = ['name', 'sku', 'category', 'price', 'unit', 'currency'];
+  const labelTexts = ['Nome', 'Codice', 'Categoria', 'Prezzo', 'Unità', 'Valuta'];
+  const inputs = mount.findAll('input').filter((node) => labelTexts.includes(node.getAttribute('aria-label')));
+  assert.equal(inputs.length, names.length, 'all six fields are on screen');
+  for (const input of inputs) {
+    assert.ok(input.className.split(/\s+/).includes('ui-field'), `${input.getAttribute('name')} uses ui-field`);
+  }
+  const labels = mount.findAll('label').filter((node) => node.className.includes('catalog-create-label'));
+  assert.equal(labels.length, names.length);
+  for (const label of labels) assert.ok(label.className.split(/\s+/).includes('ui-label'), `${label.textContent} uses ui-label`);
+  const css = readFileSync(new URL('../apps/admin/public/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.catalog-create-form input:not\(\.ui-field\)\s*\{/, 'the 30 px override no longer reaches ui-field inputs');
+  assert.doesNotMatch(css, /\.catalog-create-form input\s*\{[^}]*padding:\s*6px/, 'no 6px-padding rule left on the form inputs');
+});
