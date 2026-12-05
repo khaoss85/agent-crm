@@ -2783,6 +2783,7 @@ button.ui-chip { cursor: pointer; font-family: var(--mono); }
 /* backlog:f7d2f7f362cf: Modifica sits beside the name at its own text
  * measure — a small command, never a full-width field. It wraps below the
  * name on narrow screens instead of squeezing beside it. */
+.bo-profilo-edit-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .bo-profilo-name-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .bo-profilo-name-row .bo-profilo-name { flex: 1 1 auto; min-width: 0; }
 button.bo-profilo-edit-open { flex: none; align-self: center; }
