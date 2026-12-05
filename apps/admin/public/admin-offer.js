@@ -1355,6 +1355,25 @@ export function createOfferDetail(deps) {
       compose?.setAttribute('hidden', 'hidden');
     };
     /** @param {string} url @param {string | null} expiresAt */
+    /**
+     * backlog:2afc9e94b34f: a real mint adds its row to the Cronologia at
+     * once, without a reload; a reused link adds none (nothing was created).
+     * @param {string} label
+     */
+    const addHistoryRow = (label) => {
+      let root = box;
+      while (root.parentNode) root = root.parentNode;
+      const history = root.querySelector ? root.querySelector('.offer-history') : null;
+      if (!history) return;
+      const empty = history.querySelector('.empty');
+      if (empty) history.removeChild(empty);
+      const row = el('p', 'history-event');
+      row.appendChild(el('span', 'history-when', italianDateTime(new Date().toISOString()) ?? '—'));
+      row.appendChild(el('span', 'history-what', label));
+      const head = history.querySelector('h3');
+      if (head && head.nextSibling) history.insertBefore(row, head.nextSibling);
+      else history.appendChild(row);
+    };
     const showLink = (url, expiresAt) => {
       const message = offerShareMessage({ offerName: shareOfferName, url, expiresAt }) ?? url;
       const at = message.indexOf(url);
@@ -1382,7 +1401,12 @@ export function createOfferDetail(deps) {
       // The pill sits on its own line, so the sentence after it starts
       // clean: the full stop that closed the URL stays on the clipboard only.
       const rest = at >= 0 ? message.slice(at + url.length).replace(/^\.\s*/, '') : '';
-      if (rest !== '') readyBody.appendChild(el('span', undefined, rest));
+      if (rest !== '') {
+        // backlog:2afc9e94b34f: a space between the pill and the sentence,
+        // so the text reads «…link. Aprilo…» also as plain text.
+        readyBody.appendChild(el('span', undefined, ' '));
+        readyBody.appendChild(el('span', undefined, rest));
+      }
       ready.appendChild(readyBody);
       ready.removeAttribute('hidden');
       readyMessage = message;
@@ -1448,6 +1472,7 @@ export function createOfferDetail(deps) {
           return;
         }
         showLink(url, expiresAt);
+        if (fresh !== null) addHistoryRow('Link creato');
         const copied = await copyText(readyMessage ?? url);
         if (token !== renderToken) return;
         if (myOp !== linkOp) return;
@@ -1487,6 +1512,8 @@ export function createOfferDetail(deps) {
     const regenCancel = el('button', 'offer-share-regen-cancel', 'Annulla');
     regenCancel.setAttribute('type', 'button');
     regenCancel.setAttribute('data-action', 'offer-share-regenerate-cancel');
+    // backlog:2afc9e94b34f: a space between the two buttons, as plain text too.
+    const regenGap = el('span', undefined, ' ');
     /** @type {null | {key: string}} */
     let regenPending = null;
     let regenArmed = false;
@@ -1498,6 +1525,7 @@ export function createOfferDetail(deps) {
       regenButton.setAttribute('class', 'offer-share-regen');
       regenButton.setAttribute('data-action', 'offer-share-regenerate');
       if (regenCancelShown) {
+        regenRow.removeChild(regenGap);
         regenRow.removeChild(regenCancel);
         regenCancelShown = false;
       }
@@ -1535,6 +1563,7 @@ export function createOfferDetail(deps) {
         shareLinks.set(quote.id, { url, expiresAt });
         disarmRegen();
         showLink(url, expiresAt);
+        addHistoryRow('Nuovo link creato');
         const copied = await copyText(readyMessage ?? url);
         if (token !== renderToken) return;
         if (myOp !== linkOp) return;
@@ -1582,6 +1611,7 @@ export function createOfferDetail(deps) {
         regenButton.setAttribute('data-action', 'offer-share-regenerate-confirm');
         // One message at a time: the question replaces any ready notice.
         say('Il vecchio link smetterà di funzionare. Continuare?');
+        regenRow.appendChild(regenGap);
         regenRow.appendChild(regenCancel);
         regenCancelShown = true;
         return;
