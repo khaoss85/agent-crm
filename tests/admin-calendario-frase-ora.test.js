@@ -296,6 +296,27 @@ test('Annulla keeps «Nuovo appuntamento» open when it holds the operator value
   assert.deepEqual(['date', 'start', 'end'].map((name) => field(mount, name).value), ['2026-11-13', '10:00', '11:00']);
 });
 
+test('Annulla keeps «Nuovo appuntamento» open when the operator typed in the customer search (backlog:f0a09f1b)', async () => {
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const client = phraseClient();
+  const view = createCalendarioView({ searchDelayMs: 0, doc, mount, client, now: NOW });
+  await view.render();
+  await flush();
+  const search = mount.querySelector('input[name="customerSearch"]');
+  assert.ok(search, 'the customer search box paints');
+  search.value = 'Mar';
+  search.dispatch('input');
+  await askPhrase(view, mount);
+  button(mount, 'Annulla').dispatch('click');
+  await flush();
+  const pop = mount.querySelector('[data-role="manual-pop"]');
+  assert.ok(pop, 'the manual panel paints');
+  assert.equal(pop.getAttribute('hidden'), null, 'the panel stays open around the typed search');
+  const after = mount.querySelector('input[name="customerSearch"]');
+  assert.equal(after.value, 'Mar', 'the typed search text is not wiped');
+});
+
 test('a name outside the team keeps the person the operator had chosen', async () => {
   const doc = createFakeDocument();
   const mount = createMount();

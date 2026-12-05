@@ -5396,7 +5396,10 @@ export function createCalendarioView(deps) {
     // the operator typed. A form with the operator's own edits stays open.
     const draftOpenedPanel = state.selection === null
       && state.customerPick === null
-      && state.manualTyped.size === 0;
+      && state.manualTyped.size === 0
+      // Text typed in the customer search box lives in customerQuery, never
+      // in manualTyped; the draft's own prefill was cleared above.
+      && String(state.customerQuery ?? '') === '';
     if (draftOpenedPanel) {
       cancelCustomerSearch();
       state.selection = null;
