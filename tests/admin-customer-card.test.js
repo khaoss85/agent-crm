@@ -7441,3 +7441,57 @@ test('df364d3027e5: a future cancelled booking shows no fissato check, only the 
   assert.ok(cancelled[0].textContent.includes('Appuntamento annullato · Lezione di prova ·'), cancelled[0].textContent);
   assert.ok(!mount.textContent.includes('Appuntamento fissato'), 'no fixed row at all for the cancelled future');
 });
+
+// backlog:d29bc93caf92: the booking made from the scheda is cancelled from
+// the scheda — «Annulla» under «Prossimo appuntamento» asks the question
+// with the optional reason and posts the Calendario's own cancel route.
+test('d29bc93caf92: «Prossimo appuntamento» cancels the booking from the scheda', async () => {
+  const base = stubClient({
+    services: [
+      { serviceKey: 'pt-single', name: 'PT singola', priceCents: 4000, currency: 'EUR' },
+    ],
+  });
+  const writes = [];
+  const client = {
+    ...base,
+    async request(path, options = {}) {
+      if (path === '/api/appointments/cancel' && (options?.method ?? 'GET') !== 'GET') {
+        enforceAdminWriteGate(path, options);
+        let body = options?.body ?? {};
+        if (typeof body === 'string') body = JSON.parse(body);
+        writes.push({ path, method: options.method, body });
+        return { status: 'cancelled', id: 'b1' };
+      }
+      return base.request(path, options);
+    },
+  };
+  const toasts = [];
+  const doc = createFakeDocument();
+  const mount = createMount();
+  await createCustomerCardView({
+    doc, mount, client, spaceId: 'spazio-1',
+    toast: (text, error) => { toasts.push({ text, error: error ?? false }); },
+  }).renderCard('contact', 'c1');
+  const ask = mount.findAll('button').find((node) => node.getAttribute('data-action') === 'cancel-appointment');
+  assert.ok(ask, '«Annulla» reads under «Prossimo appuntamento»');
+  assert.equal(ask.textContent, 'Annulla');
+  ask.dispatch('click');
+  await flush();
+  assert.ok(mount.textContent.includes('Annullare l\u2019appuntamento?'), 'the question asks');
+  const reason = mount.findAll('input').find((node) => node.getAttribute('name') === 'appointment-cancel-reason');
+  assert.ok(reason, 'the optional reason rides along');
+  reason.value = 'Il cliente ha disdetto';
+  const yes = mount.findAll('button').find((node) => node.getAttribute('data-action') === 'cancel-appointment-yes');
+  assert.ok(yes, '«Sì, annulla» confirms');
+  yes.dispatch('click');
+  await flush();
+  await flush();
+  assert.equal(writes.length, 1, 'one cancel leaves');
+  assert.equal(writes[0].path, '/api/appointments/cancel');
+  assert.deepEqual(writes[0].body, { id: 'b1', reason: 'Il cliente ha disdetto', spaceId: 'spazio-1' },
+    'the cancel names the booking, the reason and the space');
+  assert.ok(toasts.some((toast) => toast.text === 'Appuntamento annullato.' && toast.error === false),
+    `the success toasts as information: ${JSON.stringify(toasts)}`);
+  assert.ok(base.calls.filter((path) => path.startsWith('/api/customer-hub/timeline/')).length >= 2,
+    'the timeline is re-read after the cancellation, like after a booking');
+});
