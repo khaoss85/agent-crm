@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto';
 
-import { expandRecurrence, validateRecurrence } from './recurrence.js';
+import { expandRecurrence, recurrenceToRrule, validateRecurrence } from './recurrence.js';
 import {
   ANONYMOUS_ACTOR, AppError, ConflictError, NotFoundError, TRANSACTION_PROOF, ValidationError, isCalendarDate, proveCallerTransaction,
   requireActor, optionalIsoDate, requireAmount,
@@ -3194,15 +3194,25 @@ export async function confirmBooking(context, request) {
     }
     calendarPush = calendarSync.pushAppointment.bind(calendarSync);
   }
-  // ARBITRATO 17/11 (backlog:0f2ae629e09b): con il calendario collegato la
-  // serie non si conferma — la spinta coprirebbe solo la testa e la griglia
-  // mentirebbe su Google. Rifiuto 400 prima di ogni scrittura; la
-  // sincronizzazione delle serie è una voce di seguito.
+  // backlog:bb13ef1823ad: con il calendario collegato la serie arriva intera
+  // su Google (un evento con la sua RRULE, spinto con pushSeries). Lo
+  // strumento va verificato PRIMA di ogni scrittura: una serie non si
+  // conferma mai a metà.
+  let seriesRrule = null;
   if (calendarPush !== null && input.recurrence !== null) {
-    throw new AppError(
-      'Con Google Calendar collegato le ricorrenze arrivano presto: conferma un appuntamento alla volta, senza ripetizione — niente è stato scritto',
-      { code: 'APPOINTMENTS_SERIES_CALENDAR_PENDING', status: 400, details: { field: 'recurrence' } },
-    );
+    if (typeof context.calendarSync.pushSeries !== 'function') {
+      throw new AppError(
+        'The confirmation names a calendar and a series but the calendar-sync push handle has no pushSeries, so the series cannot reach Google: confirm without a calendar, or compose pushSeries.',
+        { code: 'APPOINTMENTS_CALENDAR_UNAVAILABLE', status: 500 },
+      );
+    }
+    seriesRrule = recurrenceToRrule({ startsAtMs: input.startMs, endsAtMs: input.endMs, recurrence: input.recurrence });
+    if (seriesRrule === null) {
+      throw new AppError(
+        'La ricorrenza non si può scrivere su Google Calendar — niente è stato scritto',
+        { code: 'APPOINTMENTS_SERIES_RRULE_UNAVAILABLE', status: 400, details: { field: 'recurrence' } },
+      );
+    }
   }
   const gate = requireFlowPermissionGate(context);
   // P1 12/11 (production: every Conferma in a space with the AI off came
@@ -3287,7 +3297,9 @@ export async function confirmBooking(context, request) {
   let pushError = null;
   if (calendarPush !== null) {
     try {
-      push = await calendarPush(calendarId, booked.appointment.sourceKey, { spaceId, actor });
+      push = seriesRrule !== null
+        ? await context.calendarSync.pushSeries(calendarId, booked.appointment.sourceKey, { spaceId, actor, recurrence: seriesRrule })
+        : await calendarPush(calendarId, booked.appointment.sourceKey, { spaceId, actor });
     } catch (error) {
       const code = typeof error?.code === 'string' && error.code !== ''
         ? error.code

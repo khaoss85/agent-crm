@@ -6226,16 +6226,11 @@ export function createCalendarioView(deps) {
   /**
    * backlog:0f2ae629e09b — the recurrence rule the manual form will book.
    * Null is «Non si ripete»; anything else is the validated kind plus its
-   * end, so the claim can never fan out to hundreds of rows. With a
-   * linked Google Calendar the form never sends a series.
+   * end, so the claim can never fan out to hundreds of rows.
    */
   function recurrenceRuleFromState() {
-    // ARBITRATO 17/11 (backlog:0f2ae629e09b): con Google Calendar collegato
-    // la serie non si conferma — il form non ne manda mai una.
-    // Fail-closed (review giro 2): la serie parte solo quando il profilo
-    // dice esplicitamente che il calendario NON è collegato; con stato
-    // ignoto (profilo ancora in lettura o illeggibile) non parte mai.
-    if (state.calendar?.connected !== false) return null;
+    // backlog:bb13ef1823ad: anche con Google collegato la serie parte, il
+    // server la spinge intera su Google (un evento con la sua RRULE).
     const rec = state.manualRecurrence;
     if (rec === null || rec === undefined || typeof rec !== 'object') return null;
     const kind = String(rec.kind ?? 'none');
@@ -6283,22 +6278,9 @@ export function createCalendarioView(deps) {
         }
       });
     }
-    // ARBITRATO 17/11 (backlog:0f2ae629e09b): con Google Calendar collegato
-    // le ricorrenze arrivano presto — «Si ripete» resta su «Non si ripete»
-    // e disattivato, con la riga che dice perché. Fail-closed (review giro
-    // 2): finché il profilo non dice esplicitamente che il calendario non
-    // è collegato, la scelta resta disattivata.
-    if (state.calendar?.connected !== false) {
-      state.manualRecurrence = { kind: 'none' };
-      select.value = 'none';
-      select.setAttribute('disabled', 'disabled');
-      const note = el(doc, 'div', { attrs: { 'data-role': 'recurrence-linked-note' } });
-      note.textContent = state.calendar?.connected === true
-        ? 'Con Google Calendar collegato le ricorrenze arrivano presto: per ora un appuntamento alla volta.'
-        : 'Le ricorrenze si attivano quando il profilo conferma che Google Calendar non è collegato.';
-      form.appendChild(note);
-      return select;
-    }
+    // backlog:bb13ef1823ad: con Google Calendar collegato «Si ripete» resta
+    // attivo — il server spinge la serie intera su Google (un evento con la
+    // sua RRULE), quindi nessuna disattivazione né riga «arrivano presto».
     // backlog:0f2ae629e09b — the end one click books is painted, not just
     // sent: the operator sees how many appointments «Si ripete» creates
     // before pressing Conferma. No end picker yet (follow-up).
