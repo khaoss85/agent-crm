@@ -116,3 +116,15 @@ test('8605b6f520c0: Riattiva su un agente da catalogo in pausa lo rimette attivo
   assert.ok(mount.textContent.includes('Risposte riattivato:'), 'la riga lo dice');
   assert.equal(cardButton(mount, RISPOSTE.sourceKey, 'retire-agent').textContent, 'Ritira', 'di nuovo fermabile');
 });
+
+test('b9b5e6bda5e7: la conferma di Riattiva usa la parola dello stato che ne risulta', async () => {
+  // Con motore: «torna attivo».
+  const withEngine = await paintedView({ agents: [{ ...RISPOSTE, status: 'paused' }] });
+  cardButton(withEngine.mount, RISPOSTE.sourceKey, 'retire-agent').dispatch('click', {});
+  assert.ok(withEngine.mount.textContent.includes('Risposte torna attivo e riceve di nuovo incarichi.'));
+  // Senza motore (fuori catalogo): lo stato che ne risulta è «Pronto, in attesa del motore».
+  const noEngine = await paintedView({ agents: [{ ...MANO, status: 'paused' }], catalog: [] });
+  cardButton(noEngine.mount, MANO.sourceKey, 'retire-agent').dispatch('click', {});
+  assert.ok(noEngine.mount.textContent.includes('Mano torna pronto, in attesa del motore e riceve'), noEngine.mount.textContent);
+  assert.equal(noEngine.mount.textContent.includes('torna attivo'), false, 'mai «attivo» se la card dirà «in attesa del motore»');
+});

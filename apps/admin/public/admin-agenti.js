@@ -587,6 +587,23 @@ export async function loadSpaceAgents(client, spaceId) {
 }
 
 /**
+ * backlog:b9b5e6bda5e7: the catalogue read alone, for the Team of Spazi e
+ * accessi, so it can say the same status word as the cards. `null` when it
+ * could not be read (the word then stays «Attivo», as on the cards).
+ * @param {{ request: (path: string, options?: any) => Promise<any> }} client
+ * @param {string | null} spaceId
+ */
+export async function loadAgentCatalog(client, spaceId) {
+  if (!spaceId) return null;
+  try {
+    const answer = await client.request(`/api/agents/catalog?spaceId=${encodeURIComponent(spaceId)}`);
+    return Array.isArray(answer?.agents) ? answer.agents : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Everything the Agenti screen paints. Never throws: without the agents
  * package the screen says so; a failed part is named, never zeroed.
  * @param {{ request: (path: string, options?: any) => Promise<any> }} client
@@ -796,9 +813,9 @@ export function newAgentErrorText(error) {
  * Agent rows for the Team (Spazi e accessi): the same row idiom as the
  * people, with an «Agente» badge. Returns null when there is nothing to
  * add, so the Team stays exactly as it was.
- * @param {any} doc @param {Array<any> | null} agents
+ * @param {any} doc @param {Array<any> | null} agents @param {Array<any> | null} [catalog]
  */
-export function renderTeamAgentRows(doc, agents) {
+export function renderTeamAgentRows(doc, agents, catalog = null) {
   if (!Array.isArray(agents)) return null;
   const rows = agents.filter((row) => text(row?.name) !== null);
   if (rows.length === 0) return null;
@@ -818,7 +835,13 @@ export function renderTeamAgentRows(doc, agents) {
     identity.appendChild(names);
     item.appendChild(identity);
     item.appendChild(uiBadge(doc, { authority: 'agent', text: 'Agente' }));
-    const statusLabel = AGENT_STATUS_LABEL[row.status === 'paused' ? 'paused' : 'active'];
+    // Same word as the Agenti card (buildAgentCards): paused, waiting for
+    // the engine, or active.
+    const hasEngine = !Array.isArray(catalog)
+      || catalog.some((entry) => entry?.agentSourceKey === String(row?.sourceKey ?? ''));
+    const statusLabel = row.status === 'paused'
+      ? AGENT_STATUS_LABEL.paused
+      : hasEngine ? AGENT_STATUS_LABEL.active : AGENT_NO_ENGINE_LABEL;
     const link = el(doc, 'a', 'bo-agent-team-link', statusLabel);
     link.setAttribute('href', '#/agenti');
     link.setAttribute('aria-label', `Stato di ${String(row.name).trim()}: ${statusLabel}`);
@@ -1580,7 +1603,8 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     const boxEl = el(documentNode, 'div', 'bo-agent-retire');
     if (entry.confirm && !entry.busy) {
       boxEl.appendChild(el(documentNode, 'p', null, paused
-        ? `${card.name} torna attivo e riceve di nuovo incarichi. Continuo?`
+        // Same word the card shows after Riattiva (backlog:b9b5e6bda5e7).
+        ? `${card.name} torna ${lowerFirst(card.engine ? AGENT_STATUS_LABEL.active : AGENT_NO_ENGINE_LABEL)} e riceve di nuovo incarichi. Continuo?`
         : `Ritiro ${card.name}? Resta nel team ma non riceve più incarichi; quelli dati restano.`));
       const confirmBtn = uiButton(documentNode, {
         variant: 'primary', small: true, label: 'Conferma',

@@ -51,7 +51,7 @@ import { bindAdminMutations } from './admin-submission.js';
 import { CONNECTOR_BADGES, CONNECTOR_CATALOG } from './admin-connectors.js';
 import { ASSISTANT_STATUS_PATH, ASSISTANT_SPACE_DISABLED_NOTICE, ASSISTANT_SPACE_DISABLED_OWNER_NOTICE, assistantGateOf } from './admin-assistant-gate.js';
 import { countFixes, loadFixCount, settingsTabs, spaceMenuItems } from './admin-shell.js';
-import { AGENTI_READ_LIMIT, loadSpaceAgents, renderTeamAgentRows } from './admin-agenti.js';
+import { AGENTI_READ_LIMIT, loadAgentCatalog, loadSpaceAgents, renderTeamAgentRows } from './admin-agenti.js';
 import {
   SPACE_ROLE_LABELS,
   accessLabel,
@@ -471,6 +471,7 @@ export function createSpaziAccessiView(deps) {
     members: null,
     /** @type {Array<any>|null} this space's agents (backlog:33782ba68747), null when unread */
     agents: null,
+    agentCatalog: null,
     /** @type {string|null} why the team is not shown */
     membersUnavailable: null,
     /** @type {Array<any>|null} override rows, or null when unread */
@@ -1037,7 +1038,9 @@ export function createSpaziAccessiView(deps) {
       (error) => ({ ok: false, value: null, error }),
     );
     const reads = { contextRead, membersRead, agentsRead, switchesRead, gateRead };
-    return { ...reads, fixRead };
+    // backlog:b9b5e6bda5e7: lazy, read only when the space has agents.
+    const catalogRead = () => loadAgentCatalog(readsClient, space);
+    return { ...reads, fixRead, catalogRead };
   }
 
   /**
@@ -1081,6 +1084,9 @@ export function createSpaziAccessiView(deps) {
     // backlog:33782ba68747: agents sit beside people; a failed or absent
     // read leaves the Team exactly as it was.
     state.agents = await reads.agentsRead;
+    state.agentCatalog = Array.isArray(state.agents) && state.agents.length > 0 && typeof reads.catalogRead === 'function'
+      ? await reads.catalogRead()
+      : null;
     const switches = await reads.switchesRead;
     if (switches.ok) {
       state.overrides = Array.isArray(switches.value?.overrides) ? switches.value.overrides : [];
@@ -1708,7 +1714,7 @@ export function createSpaziAccessiView(deps) {
       list.appendChild(item);
     }
     section.appendChild(list);
-    const agentRows = renderTeamAgentRows(doc, state.agents);
+    const agentRows = renderTeamAgentRows(doc, state.agents, state.agentCatalog);
     if (agentRows) section.appendChild(agentRows);
 
     const invite = el(doc, 'div', { cls: `bo-spazi-invite${state.inviteOpen || state.inviteRefusal !== null ? ' open' : ''}` });

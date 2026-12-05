@@ -153,6 +153,19 @@ test('Team rows: nothing when there are no agents, an «Agente» badge beside ea
   assert.equal(members.some((node) => node.classList.contains('bo-spazi-member')), false, 'agents never count as people');
 });
 
+test('b9b5e6bda5e7: an agent with no engine has the same status word in the Team and on its card', () => {
+  const doc = createFakeDocument();
+  const noEngine = { ...RIAGGANCIO, id: 3, sourceKey: 'custom-agent:prova', name: 'Prova lotto1' };
+  const rows = renderTeamAgentRows(doc, [RIAGGANCIO, noEngine, REPORT], CATALOG);
+  const links = rows.findAll('a').filter((node) => node.classList.contains('bo-agent-team-link'));
+  const cards = buildAgentCards({ agents: [RIAGGANCIO, noEngine, REPORT], assignments: [], runs: [], nowIso: '2026-12-05T10:00:00Z', catalog: CATALOG });
+  assert.deepEqual(links.map((node) => textOf(node)), cards.map((card) => card.statusLabel));
+  assert.equal(cards[1].statusLabel, 'Pronto, in attesa del motore');
+  // No catalogue read: «Attivo», as on the cards.
+  const blind = renderTeamAgentRows(doc, [noEngine], null).findAll('a')[0];
+  assert.equal(textOf(blind), 'Attivo');
+});
+
 test('the #/agenti route resolves to the Agenti screen; anything under it is invalid', () => {
   assert.deepEqual(parseModuleRoute('#/agenti'), { view: 'agenti' });
   assert.equal(parseModuleRoute('#/agenti/x').view, 'invalid');
