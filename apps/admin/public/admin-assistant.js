@@ -200,6 +200,21 @@ export function closestSuggestion(screenId, question) {
   return tied ? null : best;
 }
 
+/**
+ * backlog:419166e7ee75: a question that is exactly a supported suggestion
+ * (accents, case and punctuation folded) is that suggestion, not a free one.
+ * @param {string} screenId
+ * @param {unknown} question
+ */
+export function exactSuggestion(screenId, question) {
+  if (typeof question !== 'string') return null;
+  const fold = (text) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[’']/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const wanted = fold(question);
+  if (wanted === '') return null;
+  return suggestionsFor(screenId).find((suggestion) => fold(suggestion.title) === wanted) ?? null;
+}
+
 const CHANNEL_NAMES = Object.freeze({
   phone: 'Telefono', email: 'Email', whatsapp: 'WhatsApp', instagram: 'Instagram', facebook: 'Facebook',
   messenger: 'Messenger', tiktok: 'TikTok', sms: 'SMS', telegram: 'Telegram',
@@ -2195,6 +2210,7 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
     render();
     try {
       state.answer = await runSuggestion(client, suggestionId, state.customerCtx, readSpace());
+      state.suggestionAnswer = { answer: state.answer, id: suggestionId };
       pushHistory(state.answer);
     } catch (error) {
       state.error = error instanceof Error ? error.message : 'Suggerimento fallito.';
@@ -2363,8 +2379,9 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
     }
     state.busy = false;
     render();
-    const match = closestSuggestion(state.screenId, typed);
-    state.asked = { text: typed, matched: match ? match.title : null };
+    const exact = exactSuggestion(state.screenId, typed);
+    const match = exact ?? closestSuggestion(state.screenId, typed);
+    state.asked = { text: typed, matched: match ? match.title : null, exact: exact !== null };
     if (match) {
       await runSuggestionById(match.id);
       return;
@@ -2635,7 +2652,7 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
       scroll.appendChild(asked);
       // backlog:1968c3320cd3: the system's reply is its own bubble, never
       // a line inside the person's question.
-      scroll.appendChild(el(doc, 'p', 'bo-assistant-reply', state.asked.matched
+      if (state.asked.exact !== true) scroll.appendChild(el(doc, 'p', 'bo-assistant-reply', state.asked.matched
         ? `Le domande libere non sono ancora attive: rispondo con «${state.asked.matched}».`
         : 'Le domande libere non sono ancora attive: scegli una delle domande qui sotto.'));
     }
@@ -2675,7 +2692,10 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
     const list = el(doc, 'div', 'bo-assistant-suggestions');
     list.appendChild(el(doc, 'p', 'bo-assistant-heading', answer ? 'Altre domande' : 'Prova a chiedere'));
     const chips = el(doc, 'div', 'bo-assistant-chips');
+    const justAsked = answer && state.suggestionAnswer && state.suggestionAnswer.answer === state.answer
+      ? state.suggestionAnswer.id : null;
     for (const suggestion of suggestionsFor(state.screenId)) {
+      if (suggestion.id === justAsked) continue;
       const button = el(doc, 'button', 'bo-assistant-suggestion', suggestion.title);
       button.setAttribute('type', 'button');
       button.setAttribute('title', suggestion.detail);
