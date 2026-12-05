@@ -1045,6 +1045,33 @@ test('ed6bae5e5c0d: «Cosa noto» reads the period closed (1 won + 1 lost), like
   assert.match(lostRate.text, /^1 preventivo perso su 2 chiusi \(50%\)/, 'the phrase reads the same period closed as the table, never the lifetime 4 of 6');
 });
 
+// backlog:3a0858397fc7 (Mac 18/11: «Vinte in novembre: 0 chiusure» accanto a
+// «Tasso di chiusura 50% · 1 vinta, 1 persa»): the card reads the closings of
+// the chosen month, like the Team table; an empty month says n.d.
+test('3a0858397fc7: «Tasso di chiusura» follows the chosen month; empty month is n.d.', () => {
+  const row = (stage, totalMinor, closedAt = null) => ({
+    'opportunity.owner': 'alice', 'opportunity.stage': stage, 'opportunity.expectedCloseDate': null,
+    'opportunity.closedAt': closedAt, 'opportunity.currency': 'EUR', totalMinor, count: 1,
+  });
+  const oct = '2026-10-05T10:00:00.000Z';
+  const schedule = [row('qualification', 10000), row('won', 5000, oct), row('lost', 1000, oct), row('won', 2000, oct)];
+  const byStage = [
+    { 'opportunity.stage': 'qualification', 'opportunity.currency': 'EUR', totalMinor: 10000, count: 1 },
+    { 'opportunity.stage': 'won', 'opportunity.currency': 'EUR', totalMinor: 7000, count: 2 },
+    { 'opportunity.stage': 'lost', 'opportunity.currency': 'EUR', totalMinor: 1000, count: 1 },
+  ];
+  const build = (period) => buildDashboardModel({ byStage: { rows: byStage }, schedule: { rows: schedule } }, [],
+    Object.freeze({ period, owner: null, currency: 'EUR' }), TS);
+  const kpi = (model, id) => model.kpis.find((entry) => entry.id === id);
+  const october = build('2026-10');
+  assert.deepEqual([kpi(october, 'win-rate').display, kpi(october, 'win-rate').sub], ['67%', '2 vinte, 1 persa']);
+  const november = build('2026-11');
+  assert.deepEqual([kpi(november, 'win-rate').display, kpi(november, 'win-rate').sub], ['n.d.', 'nessuna chiusura'],
+    'November has no closing: never the lifetime rate');
+  assert.equal(kpi(november, 'won-period').sub, '0 chiusure');
+  assert.equal(kpi(november, 'open-count').label, 'Offerte aperte', 'the card and the Team column share the name');
+});
+
 test('review Muse #1108: una valuta registrata che il formatter non conosce non rompe il dashboard', (t) => {
   const database = fixtureDatabase(t);
   const results = dashboardResults(database, QUERY_OCT);
