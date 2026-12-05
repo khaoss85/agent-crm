@@ -2141,7 +2141,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       // stessa parola, come già fa il lato Riattiva qui sotto.
       state.noticeKey = card.sourceKey;
       state.notice = pause
-        ? `${card.name} ${lowerFirst(AGENT_STATUS_LABEL.paused)}: resta nel team ma non riceve più incarichi.`
+        // Backlog 612317ae: a whole Italian sentence — «è in pausa», never
+        // the badge glued to the name as a label.
+        ? `${card.name} è ${lowerFirst(AGENT_STATUS_LABEL.paused)}: resta nel team ma non riceve più incarichi.`
         : `${card.name} riattivato: ${lowerFirst(card.engine ? AGENT_STATUS_LABEL.active : AGENT_NO_ENGINE_LABEL)}.`;
       const fresh = await reload();
       // backlog:f06d06f242d6: reconciled against the fresh read, so a

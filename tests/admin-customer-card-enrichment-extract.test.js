@@ -709,3 +709,48 @@ test('e5e3e886 seguito 18/11: no-message click shows one outcome and never holds
   assert.ok(!toasts.includes('Nessun dato nuovo'), 'unchanged facts with no messages never read «Nessun dato nuovo»');
   assert.equal(byAction(mount, 'refresh-enrichment').textContent, 'Aggiorna', 'the repainted button reads «Aggiorna»');
 });
+
+test('612317ae: durante l’estrazione c’è un solo «Estraggo…» e lo stato vuoto si ritira', async () => {
+  const client = fakeClient();
+  const { mount } = await open(client);
+  const empties = () => mount.findAll('p').filter((node) => node.getAttribute('data-enrich-empty') === 'true');
+  assert.ok(empties().length > 0, 'a scheda with no facts paints the empty state');
+  assert.ok(empties().every((node) => node.getAttribute('hidden') === null), 'at rest the empty state is visible');
+  const refresh = byAction(mount, 'refresh-enrichment');
+  client.hold();
+  const running = refresh.listeners.click[0]();
+  await flush();
+  assert.equal(mount.textContent.split('Estraggo').length - 1, 1, 'one «Estraggo…» in the whole section');
+  assert.ok(empties().every((node) => node.getAttribute('hidden') !== null), 'the empty state steps aside while the run flies');
+  client.release();
+  await running;
+  await flush();
+  assert.ok(!mount.textContent.includes('Estraggo'), 'nothing is left after the run lands');
+});
+
+test('612317ae: l’avviso «nessun messaggio» è un’informazione, non un errore', async () => {
+  const client = fakeClient({
+    timeline: { ...TIMELINE, entries: { ...TIMELINE.entries, count: 0, items: [] } },
+  });
+  const calls = [];
+  const { mount } = await open(client, { toast: (text, isError) => { calls.push({ text, isError: isError === true }); } });
+  await byAction(mount, 'refresh-enrichment').listeners.click[0]();
+  await flush();
+  const info = calls.find((call) => call.text.includes('Non ci sono messaggi'));
+  assert.ok(info, 'the notice is shown');
+  assert.equal(info.isError, false, 'it never wears the error colour');
+});
+
+test('612317ae: le righe degli appuntamenti in cronologia portano l’ora', async () => {
+  const appointments = {
+    available: true, count: 1, truncated: false,
+    items: [{
+      id: 'a1', status: 'booked', serviceKey: 'lezione-prova',
+      startsAt: '2026-11-20T09:00:00.000Z', bookedAt: '2026-11-10T13:30:00.000Z', location: null,
+    }],
+  };
+  const { mount } = await open(fakeClient({ timeline: { ...TIMELINE, appointments } }));
+  const head = mount.findAll('p').find((node) => node.textContent.startsWith('Appuntamento fissato'));
+  assert.ok(head, 'the booked row is in the cronologia');
+  assert.match(head.textContent, / · 14:30$/, 'the row ends with the hour it was fixed');
+});
