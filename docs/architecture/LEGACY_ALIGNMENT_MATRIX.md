@@ -2055,6 +2055,20 @@ revision migrated keep composing (see `docs/MODULE_EVOLUTION.md`).
 | Custom-package score-disclosure fixture | `deferred` | it remains the customer-authored capability-consumer proof; selecting its manifests is the composing project's choice |
 | Marketing & Growth | `not_applicable` | documentation-only; it has no runtime package graph |
 
+### Conditional trusted record writes (agent-crm PR #1177, backlog:d1f18fcedd12)
+
+The trusted `applyManaged` service accepts `ifMatches` using the same field
+filters as `listWhere`. SQLite and PostgreSQL evaluate the predicates in the
+record update. A miss returns `null` without an audit entry or update event.
+Sequences uses this to freeze the approved payload across the web and worker
+processes before the worker hands it to the channels outbox.
+
+| Domain | Status | Reason |
+|---|---|---|
+| Sequences | `aligned` | the correction and worker claim guard the same send row |
+| Lead Intelligence, Commercial Operations, Signature & Order, Contract Activation, Delivery, Service, Work, Lifecycle, Customer Data, and the two custom-package fixtures | `not_applicable` | this change adds no conditional write to their workflows |
+| Core CRM (Sales), Pipeline, Marketing & Growth | `not_applicable` | the sequence send claim has no counterpart in these domains |
+
 ### Personal-data field classification (Data Governance criterion 1)
 
 This seam is horizontal manifest metadata, not a domain: a manifest field may

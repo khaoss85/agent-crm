@@ -22,6 +22,7 @@ import {
   checkSpaceId,
   checkStepInput,
   computeSequenceMetrics,
+  correctSequenceMessage,
   enrollSequencePerson,
   optionalSequenceLabel,
   removeSuppression,
@@ -114,6 +115,7 @@ function assertSameStep(stored, checked) {
  *   queueTemplate?: (params: any) => Promise<any>,
  *   replyWindows?: Record<string, any>,
  *   personalize?: ((input: any) => Promise<string[]> | string[]) | null,
+ *   readTemplateBody?: import('./sequences.js').ReadTemplateBody | null,
  * }} [options]
  *   `spacePermissions` is the composed space-permissions package definition;
  *   the gate is opened from its own created capability, so name resolution
@@ -126,14 +128,18 @@ function assertSameStep(stored, checked) {
  *   raw-recipient match.
  *   `personalize` optionally rewrites the substituted variables (the AI
  *   seam); without it the deterministic substitution stands.
+ *   `readTemplateBody` reads the body from the host's local template catalog.
  */
 export function createSequencesPackage(options = {}) {
-  const { queueTemplate = null, replyWindows = {}, personalize = null } = options;
+  const { queueTemplate = null, replyWindows = {}, personalize = null, readTemplateBody = null } = options;
   if (queueTemplate !== null && typeof queueTemplate !== 'function') {
     throw new ValidationError('sequences queueTemplate must be a function', { field: 'queueTemplate' });
   }
   if (personalize !== null && personalize !== undefined && typeof personalize !== 'function') {
     throw new ValidationError('sequences personalize must be a function', { field: 'personalize' });
+  }
+  if (readTemplateBody !== null && typeof readTemplateBody !== 'function') {
+    throw new ValidationError('sequences readTemplateBody must be a function', { field: 'readTemplateBody' });
   }
   const gateOffered = Array.isArray(options.spacePermissions?.capabilities)
     ? options.spacePermissions.capabilities.find((entry) => entry?.name === 'space-permission-gate' && entry?.version === 1) ?? null
@@ -174,7 +180,10 @@ export function createSequencesPackage(options = {}) {
     // pause/resume without doubles, metrics counted from records.
     // 2: backlog:b6f8a6504a24 — space send rules (window, daily cap, one
     // journey, do-not-contact) plus the sequence-suppression resource.
-    version: 2,
+    // 3: backlog:d1f18fcedd12 — the approval proposal shows every planned
+    // message of the person, and a human correction of a waiting message
+    // survives the approval instead of being recomputed away.
+    version: 3,
     label: 'Follow-up sequences',
     description:
       'Follow-up sequences with reply stop and human approval: ordered day+channel steps with personalized '
@@ -518,6 +527,24 @@ export function createSequencesPackage(options = {}) {
       },
       {
         operationContract: 1,
+        name: 'correct-sequence-message',
+        appMethod: 'correctSequenceMessage',
+        label: 'Correct one waiting approval message',
+        description:
+          'Rewrite the planned text of one waiting-approval message: the corrected variables are stored on '
+          + 'the send row and the sweep sends exactly them on approval, only to that recipient. Refuses when the '
+          + 'message is unknown, already decided, or the variable count does not match the step.',
+        input: [
+          { name: 'spaceId', type: 'string', hint: 'The Accordo space id.' },
+          { name: 'messageKey', type: 'string', hint: 'The waiting-approval message key.' },
+          { name: 'variables', type: 'json', hint: 'A JSON array of corrected strings, one per step variable.' },
+        ],
+        create(runtime) {
+          return async (request) => correctSequenceMessage({ modules: runtime.modules, input: request ?? {}, at: nowIso() });
+        },
+      },
+      {
+        operationContract: 1,
         name: 'advance-sequences',
         appMethod: 'advanceSequences',
         label: 'Advance due sequence steps',
@@ -537,6 +564,7 @@ export function createSequencesPackage(options = {}) {
               now: () => nowIso(),
               actor,
               personalize,
+              readTemplateBody,
             });
           };
         },
@@ -634,9 +662,13 @@ export {
   SEQUENCE_SEND_PERMISSION,
   advanceSequences,
   computeSequenceMetrics,
+  correctSequenceMessage,
   findReply,
   optionalSequenceLabel,
+  parseStoredVariables,
   personalizeVars,
+  plannedMessagesPreview,
+  proposalSummary,
   sequenceKey,
   sequenceMessageKey,
 } from './sequences.js';

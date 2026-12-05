@@ -26,6 +26,7 @@ import { humanReadError, isNotComposedFailure, isUnsupportedContractFailure } fr
 import { CLIENTI_IMPORT_ROUTE } from './admin-clienti.js';
 import { ACTIVE_SPACE_KEY, settingsTabs } from './admin-shell.js';
 import { CONNECTOR_CATALOG, matchAdapters } from './admin-connectors.js';
+import { buildTeamRows, duplicateTeamHints } from './admin-labels.js';
 import {
   CHANNEL_STATE_LABELS,
   channelConnectRoute,
@@ -34,6 +35,7 @@ import {
   channelState,
   channelSynced as sharedChannelSynced,
   countedChannel,
+  inboxArrived,
   NINE_CHANNELS,
   mergeProfileConnections,
 } from './admin-channels-count.js';
@@ -237,8 +239,7 @@ export function syncIndicator(activity, nowMs = Date.now(), { syncing = false, e
     lastAt = activity.lastActivityAt;
   }
   const received = entries.reduce((total, entry) => total
-    + (entry !== null && typeof entry === 'object' && entry.inbox !== null && typeof entry.inbox === 'object'
-      && Number.isSafeInteger(entry.inbox.received) && entry.inbox.received > 0 ? entry.inbox.received : 0), 0);
+    + (entry !== null && typeof entry === 'object' ? inboxArrived(entry.inbox).received : 0), 0);
   const rows = syncChannelTable(activity, nowMs);
   // The freshest update the table itself shows when the payload carries no
   // top-level instant (the pilot omits it before the first round).
@@ -461,11 +462,14 @@ export function syncChannelRows(activity) {
     if (key === null) continue;
     const inbox = entry.inbox !== null && typeof entry.inbox === 'object' ? entry.inbox : null;
     const outbox = entry.outbox !== null && typeof entry.outbox === 'object' ? entry.outbox : null;
-    const receivedAt = inbox !== null && typeof inbox.lastReceivedAt === 'string' && inbox.lastReceivedAt !== ''
-      ? inbox.lastReceivedAt : null;
+    // Backlog 8d976add: the arrived tally folds the deployment's
+    // poll-pulled events in (a pulled arrival is an arrival, like a
+    // received one, for the freshest-movement precedence below).
+    const arrived = inboxArrived(inbox);
+    const receivedAt = arrived.lastAt;
     const failedAt = outbox !== null && typeof outbox.lastFailedAt === 'string' && outbox.lastFailedAt !== ''
       ? outbox.lastFailedAt : null;
-    const received = inbox !== null && Number.isSafeInteger(inbox.received) ? inbox.received : 0;
+    const received = arrived.received;
     const quarantined = inbox !== null && Number.isSafeInteger(inbox.quarantined) ? inbox.quarantined : 0;
     const dead = outbox !== null && Number.isSafeInteger(outbox.openDeadLetters) ? outbox.openDeadLetters : 0;
     const health = typeof entry.health === 'string' ? entry.health : 'idle';
@@ -635,7 +639,7 @@ function channelPill(agg, nowMs, hasActive) {
  * the nine render after them with the catalog label, never in their place.
  * @param {any} activity the GET /api/connectors/activity payload, possibly null.
  * @param {number} [nowMs]
- * @param {{ profile?: unknown }} [options] the /api/profile payload, for the Collega routes
+ * @param {{ profile?: unknown, adapters?: unknown }} [options] profile and composed adapters for the Collega routes
  */
 export function syncChannelTable(activity, nowMs = Date.now(), { profile = null, adapters = null } = {}) {
   const entries = entriesOf(activity);
@@ -658,9 +662,11 @@ export function syncChannelTable(activity, nowMs = Date.now(), { profile = null,
     let importing = false;
     const keys = [];
     for (const entry of list) {
-      const inbox = entry.inbox !== null && typeof entry.inbox === 'object' ? entry.inbox : null;
-      if (inbox !== null && Number.isSafeInteger(inbox.received) && inbox.received > 0) received += inbox.received;
-      for (const at of [inbox !== null ? inbox.lastReceivedAt : null,
+      // Backlog 8d976add: one arrived tally per entry (inbox plus the
+      // deployment's poll-pulled events), like `syncChannelRows` above.
+      const arrived = inboxArrived(entry !== null && typeof entry === 'object' ? entry.inbox : null);
+      received += arrived.received;
+      for (const at of [arrived.lastAt,
         entry.outbox !== null && typeof entry.outbox === 'object' ? entry.outbox.lastFailedAt : null]) {
         if (typeof at === 'string' && at !== '' && (lastAt === null || at > lastAt)) lastAt = at;
       }
@@ -758,6 +764,11 @@ export function syncChannelTable(activity, nowMs = Date.now(), { profile = null,
     });
   }
   return rows;
+}
+
+/** @param {Array<{ connected: boolean }>} rows the rows of the Canali table */
+export function syncChannelCount(rows) {
+  return { connected: rows.filter((row) => row.connected).length, total: rows.length };
 }
 
 /**
@@ -860,6 +871,24 @@ export function syncIdentityCards(candidates) {
     cards.push({ id, title });
   }
   return cards;
+}
+
+/**
+ * backlog:6563edf41aab — the team duplicates the Impostazioni badge counts
+ * as cards the Stato sync list can show: one card per colliding painted
+ * name, from the same roster rows through the same hints Spazi e accessi
+ * paints. The card names the duplicate («Doppione nel team») and routes to
+ * Spazi e accessi, where the honest warning lives — it never merges or
+ * removes anything itself. A shapeless roster reads as no cards.
+ * @param {unknown} members the `GET /api/spine/memberships` items
+ */
+export function syncTeamCards(members) {
+  const rows = buildTeamRows(Array.isArray(members) ? members : []);
+  return duplicateTeamHints(rows).map((hint) => ({
+    title: `Doppione nel team: «${hint.name}»`,
+    detail: hint.text,
+    route: '#/spazi-accessi',
+  }));
 }
 
 /**
@@ -984,6 +1013,8 @@ export function createSyncView(deps) {
     /** @type {any} */ profile: null,
     /** @type {Array<any>} */ candidates: [],
     candidatesError: /** @type {string | null} */ (null),
+    /** @type {Array<any>} */ teamMembers: [],
+    teamError: /** @type {string | null} */ (null),
     loaded: false,
     loadError: null,
     /** @type {Set<string>} */ syncing: new Set(),
@@ -1028,6 +1059,8 @@ export function createSyncView(deps) {
     state.profile = null;
     state.candidates = [];
     state.candidatesError = null;
+    state.teamMembers = [];
+    state.teamError = null;
     const space = state.spaceId.trim();
     /** @param {Promise<any>} promise */
     const settle = (promise) => promise.then((value) => ({ ok: true, value, error: null }), (error) => ({ ok: false, value: null, error }));
@@ -1046,6 +1079,10 @@ export function createSyncView(deps) {
     // page bound must never hide an outstanding decision. The cards still
     // ignore anything but unresolved, so an unfiltered answer stays safe.
     const candidatesRead = space === '' ? null : ask('/api/modules/duplicate-candidate/records?filter.status=unresolved&limit=100');
+    // backlog:6563edf41aab: the same team roster the Impostazioni badge
+    // counts — the team is one per organization, so it reads from its own
+    // endpoint, fail-soft like the candidates above.
+    const teamRead = space === '' ? null : ask('/api/spine/memberships');
     const schema = await schemaRead;
     if (!current()) return;
     if (!schema.ok) {
@@ -1071,7 +1108,7 @@ export function createSyncView(deps) {
     state.activity = activity.value;
     state.loaded = true;
     if (typeof onMinimum === 'function') onMinimum();
-    const [profile, candidates] = await Promise.all([profileRead, candidatesRead]);
+    const [profile, candidates, team] = await Promise.all([profileRead, candidatesRead, teamRead]);
     if (!current()) return;
     state.profile = profile !== null && profile.ok && profile.value !== null && typeof profile.value === 'object'
       ? profile.value : null;
@@ -1094,6 +1131,30 @@ export function createSyncView(deps) {
         if (typeof console !== 'undefined' && typeof console.warn === 'function') {
           console.warn(
             'bo-sync candidates unreadable:',
+            error instanceof Error ? error.name : (error?.code ?? 'unknown'),
+            `spaceId=${state.spaceId}`,
+          );
+        }
+      }
+    }
+    if (team !== null && team.ok) {
+      state.teamMembers = Array.isArray(team.value?.items) ? team.value.items : [];
+      state.teamError = null;
+    } else if (team !== null) {
+      const error = team.error;
+      state.teamMembers = [];
+      // Like the candidates: an uncomposed spine is an expected absence,
+      // not a fault — zero cards, silent. A failed read is a distinct
+      // state: the screen must not claim everything is fixed while the
+      // team roster was never read. Only the error name or code plus the
+      // workspace id reach the log, never the message or personal data.
+      if (isNotComposedFailure(error) || isUnsupportedContractFailure(error)) {
+        state.teamError = null;
+      } else {
+        state.teamError = 'Il team non si è potuto leggere. Riprova più tardi.';
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn(
+            'bo-sync team unreadable:',
             error instanceof Error ? error.name : (error?.code ?? 'unknown'),
             `spaceId=${state.spaceId}`,
           );
@@ -1135,7 +1196,7 @@ export function createSyncView(deps) {
   // afterwards the previous title returns.
   function renderHero(box, activity) {
     const syncing = state.syncingAll || state.syncing.size > 0;
-    const extraCount = syncIdentityCards(state.candidates).length;
+    const extraCount = syncIdentityCards(state.candidates).length + syncTeamCards(state.teamMembers).length;
     const indicator = syncIndicator(activity, Date.now(), { syncing, extraCount });
     box.appendChild(settingsTabs(doc, { activeId: 'stato-sync', fixCount: indicator.count, navigate: go }));
     box.appendChild(el(doc, 'p', 'bo-kicker', 'Stato sync'));
@@ -1242,11 +1303,15 @@ export function createSyncView(deps) {
     const items = syncFixItems(activity);
     const grants = syncGrantCards(activity, Date.now());
     const identities = syncIdentityCards(state.candidates);
-    const total = items.length + grants.length + identities.length;
+    // backlog:6563edf41aab: the same team duplicates the Impostazioni
+    // badge counts — count and list share the source, so the screens can
+    // never contradict each other again.
+    const team = syncTeamCards(state.teamMembers);
+    const total = items.length + grants.length + identities.length + team.length;
     const locked = readOnly();
     // BO-F6-16: the section names its count like the prototype
     // (`Da sistemare <n>`); the quiet banner is the prototype wording.
-    if (total === 0 && state.candidatesError === null) {
+    if (total === 0 && state.candidatesError === null && state.teamError === null) {
       // Prototype: with nothing open the section hides and the quiet
       // banner stands alone (C15). A linked row reading Da sistemare with
       // no card of its own still needs a look (backlog:e381c48581fa): the
@@ -1282,6 +1347,13 @@ export function createSyncView(deps) {
       renderRouteLink(node, 'Decido io', CLIENTI_IMPORT_ROUTE);
       list.appendChild(node);
     }
+    for (const card of team) {
+      const node = el(doc, 'div', 'bo-sync-fix bo-sync-fix-team');
+      node.appendChild(el(doc, 'p', 'bo-sync-fix-title', card.title));
+      node.appendChild(el(doc, 'p', 'bo-sync-fix-detail', card.detail));
+      renderRouteLink(node, 'Vedi in Spazi e accessi', card.route);
+      list.appendChild(node);
+    }
     for (const item of items) {
       const card = el(doc, 'div', 'bo-sync-fix');
       card.appendChild(el(doc, 'p', 'bo-sync-fix-title', item.title));
@@ -1307,6 +1379,10 @@ export function createSyncView(deps) {
     if (state.candidatesError !== null) {
       box.appendChild(el(doc, 'p', 'bo-sync-note', state.candidatesError));
     }
+    // Same for the team roster: no all-clear while it was never read.
+    if (state.teamError !== null) {
+      box.appendChild(el(doc, 'p', 'bo-sync-note', state.teamError));
+    }
   }
 
   // The prototype's `Canali` card (BO-F6-16, fetta 2): nine fixed rows plus
@@ -1326,10 +1402,10 @@ export function createSyncView(deps) {
     // table lists below them. A linked outsider counts and so does its
     // place — «1 di 10» (review #647 P2); a row that is not active
     // (suspended, pending) keeps its pill but is not «collegato».
-    const shownConnected = rows.filter((row) => row.connected).length;
+    const { connected, total } = syncChannelCount(rows);
     const cardHead = el(doc, 'div', 'bo-sync-cardhead');
     cardHead.appendChild(el(doc, 'h3', undefined, 'Canali'));
-    cardHead.appendChild(el(doc, 'p', 'bo-sync-count', `${shownConnected} di ${rows.length} collegati`));
+    cardHead.appendChild(el(doc, 'p', 'bo-sync-count', `${connected} di ${total} collegati`));
     box.appendChild(cardHead);
     const wrap = el(doc, 'div', 'bo-sync-tablewrap');
     const table = doc.createElement('table');

@@ -12,83 +12,20 @@
  * run additionally asserts, from inside the page, that nothing scrolls
  * sideways under 700px.
  *
- * The Chromium lookup mirrors scripts/site-shots.js (CHROMIUM_BIN, then the
- * Playwright headless-shell caches). Where no binary exists the test skips
- * with its reason instead of faking a pass: the CI runner is the Mac that
- * carries the cache, so the gate still sees a real browser.
+ * Use the shared backoffice Chromium launcher, including on the CI runner.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { runnableChromium } from '../scripts/bo-shots.js';
 import { ADMIN_WRITE_GATE_BROWSER_PRELUDE, enforceAdminWriteGate } from './helpers/admin-strict-client.js';
 
-function readDirSafe(directory) {
-  try {
-    return readdirSync(directory);
-  } catch {
-    return [];
-  }
-}
-
-function findChromium() {
-  const candidates = [
-    process.env.CHROMIUM_BIN,
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/google-chrome',
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    if (candidate && existsSync(candidate)) return candidate;
-  }
-  const bases = [
-    join(homedir(), '.cache', 'ms-playwright'),
-    join(homedir(), 'Library', 'Caches', 'ms-playwright'),
-  ];
-  for (const base of bases) {
-    for (const entry of readDirSafe(base)) {
-      for (const suffix of [
-        ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell'],
-        ['chrome-headless-shell-mac-x64', 'chrome-headless-shell'],
-        ['chrome-linux', 'headless_shell'],
-      ]) {
-        const path = join(base, entry, ...suffix);
-        if (existsSync(path)) return path;
-      }
-    }
-  }
-  return null;
-}
-
-const CHROMIUM = findChromium();
-
-/**
- * A present binary is not a runnable one: sandboxed executors (and bare
- * CI images) carry the Playwright cache while the OS refuses Chromium's
- * Mach bootstrap, so every launch dies before painting. Probe once with a
- * blank page: only an exit-0 HTML dump counts as runnable. Anywhere else
- * the tests skip with their reason instead of faking a pass or failing the
- * gate for the environment — the Mac CI runner that carries the cache runs
- * them for real and writes the PNGs there.
- */
-function chromiumRuns(binary) {
-  if (!binary) return false;
-  try {
-    const probe = spawnSync(binary, ['--headless', '--disable-gpu', '--dump-dom', 'about:blank'], {
-      encoding: 'utf8',
-      timeout: 60_000,
-    });
-    return probe.status === 0 && String(probe.stdout ?? '').includes('<html');
-  } catch {
-    return false;
-  }
-}
-
-const CHROMIUM_RUNS = chromiumRuns(CHROMIUM);
-const SHOTS_SKIP = CHROMIUM_RUNS ? false : 'Chromium binary missing or unrunnable here (set CHROMIUM_BIN); the Mac CI runner produces the PNGs';
+const CHROMIUM = runnableChromium();
+const SHOTS_SKIP = CHROMIUM ? false : 'Chromium binary missing or unrunnable here (set CHROMIUM_BIN)';
 
 const WEEK = {
   from: '2026-10-19T00:00:00.000Z',
@@ -222,6 +159,7 @@ const client = {
     }
     // backlog:3582d91635cb: five suggestions, two homonyms among them.
     if (path.startsWith('/api/customer-data/customers')) {
+      if (new URL(path, 'https://fixture.invalid').searchParams.get('q') === 'errore') throw new Error('fixture read failed');
       return { complete: true, items: [
         { resource: 'contact', id: 'c1', name: 'Ada Rossi', email: 'ada.rossi@example.com', phone: null, company: null },
         { resource: 'contact', id: 'c2', name: 'Ada Rossi', email: null, phone: { value: '+393331234567', system: 'whatsapp' }, company: null },
@@ -303,12 +241,37 @@ const customerProbe = (() => {
     room: Math.floor(room),
   };
 })();
-// backlog:3582d91635cb: the suggestions open in the form, which stays on
-// screen with its live height.
-byName('customerSearch').value = 'Ad';
-byName('customerSearch').dispatchEvent(new Event('input', { bubbles: true }));
-await new Promise((r) => setTimeout(r, 100));
-await new Promise((r) => setTimeout(r, 100));
+// backlog:1e3393038b8b: compare actual positions with results empty,
+// cleared, failed and full. All responses come from the local fixture.
+const formLayout = () => {
+  const pop = document.querySelector('[data-role="manual-pop"]');
+  return [pop, byName('customerSearch'), byName('teamMemberId')]
+    .map((node) => Math.round(node.getBoundingClientRect().top));
+};
+const formLayouts = [formLayout()];
+const customerResults = document.querySelector('[data-role="customer-results"]');
+const resultCounts = [customerResults.querySelectorAll('button').length];
+let readError = '';
+for (const query of ['Ad', '', 'errore', 'Ad']) {
+  const search = byName('customerSearch');
+  search.value = query;
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  formLayouts.push(formLayout());
+  resultCounts.push(customerResults.querySelectorAll('button').length);
+  if (query === 'errore') readError = customerResults.textContent;
+}
+const suggestedCustomers = [...customerResults.querySelectorAll('button')];
+const lastSuggestion = suggestedCustomers.at(-1);
+lastSuggestion?.focus();
+const lastBounds = lastSuggestion?.getBoundingClientRect();
+const resultsBounds = customerResults.getBoundingClientRect();
+const lastSuggestionReachable = document.activeElement === lastSuggestion
+  && lastBounds.bottom <= resultsBounds.bottom + 1;
+byName('customerSearch').focus({ preventScroll: true });
+customerResults.scrollTop = 0;
+// backlog:3582d91635cb: the suggestions and homonym hints are still visible
+// within the viewport.
 const suggestProbe = (() => {
   const pop = document.querySelector('[data-role="manual-pop"]');
   if (!pop || pop.hidden) return null;
@@ -317,6 +280,7 @@ const suggestProbe = (() => {
     top: Math.round(box.top), bottom: Math.round(box.bottom), left: Math.round(box.left), right: Math.round(box.right),
     innerHeight: window.innerHeight, innerWidth: window.innerWidth,
     labels: [...document.querySelectorAll('[data-role="customer-results"] button')].map((node) => node.textContent),
+    formLayouts, resultCounts, readError, lastSuggestionReachable,
   };
 })();
 const probe = {
@@ -353,6 +317,9 @@ const probe = {
     .filter((node) => node.getBoundingClientRect().height > 0)
     .map((node) => Math.round(node.getBoundingClientRect().height)),
 };
+`;
+
+const WEEK_PROBE_SCRIPT = `
 // Dan 11/11: the event popover opens beside the clicked event and stays on
 // screen — the Friday booking sits in the last column, so it flips left on
 // the desktop; the phone shows it as a bottom sheet.
@@ -420,16 +387,17 @@ probe.stretch = await (async () => {
     writes: RESCHEDULES,
   };
 })();
-document.getElementById('probe').textContent = JSON.stringify(probe);
-document.title = 'calendario-ready';
 `;
 
-function harnessHtml() {
+function harnessHtml(bookingFormShot) {
+  const assets = new URL('../apps/admin/public/', import.meta.url);
+  const finish = `document.getElementById('probe').textContent = JSON.stringify(probe);
+    document.title = 'calendario-ready';`;
   return `<!doctype html><html lang="it"><head><meta charset="utf-8">`
     + `<meta name="viewport" content="width=device-width, initial-scale=1">`
-    + `<link rel="stylesheet" href="/styles.css"></head>`
+    + `<base href="${assets.href}"><link rel="stylesheet" href="styles.css"></head>`
     + `<body><div id="mount"></div><div id="probe"></div>`
-    + `<script type="module">${FIXTURE_SCRIPT}</script></body></html>`;
+    + `<script type="module">${FIXTURE_SCRIPT}${bookingFormShot ? '' : WEEK_PROBE_SCRIPT}${finish}</script></body></html>`;
 }
 
 /** @param {string} file */
@@ -441,15 +409,14 @@ function pngSize(file) {
 }
 
 /**
- * The browser must run WITHOUT blocking this process: the fixture server
- * lives on the same event loop, so a synchronous spawn would starve it and
- * the page could never load. Async spawn keeps the loop free to serve.
+ * Launch Chromium with a timeout so a hung render fails the proof.
  * @param {Array<string>} args
  * @param {number} timeoutMs
  */
 function runChromium(args, timeoutMs) {
   return new Promise((resolve, reject) => {
-    const child = spawn(CHROMIUM, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    if (!CHROMIUM) return reject(new Error('Chromium is unavailable'));
+    const child = spawn(CHROMIUM.binary, [...CHROMIUM.flags, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += String(chunk); });
@@ -467,71 +434,34 @@ function runChromium(args, timeoutMs) {
 }
 
 async function runBrowser({ width, height }) {
-  const dir = new URL('../apps/admin/public/', import.meta.url);
-  const server = createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://shot.test');
-    if (url.pathname === '/harness.html') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(harnessHtml());
-      return;
-    }
-    const file = join(dir.pathname, url.pathname.slice(1));
-    if (url.pathname.endsWith('.js')) {
-      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
-      res.end(readFileSync(file, 'utf8'));
-      return;
-    }
-    if (url.pathname.endsWith('.css')) {
-      res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
-      res.end(readFileSync(file, 'utf8'));
-      return;
-    }
-    res.writeHead(404);
-    res.end('no');
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address && typeof address === 'object', 'the shot server listens');
-  const port = address.port;
-  const page = `http://127.0.0.1:${port}/harness.html`;
-  // The browser reads the fixture from this process: prove the fixture
-  // serves before launching anything, so a browser-env failure can never
-  // disguise itself as a passing render.
-  const served = await fetch(page).then((response) => response.text());
-  assert.ok(served.includes('admin-calendario.js'), 'the harness serves the real view module');
-  const out = join(mkdirTmp(), `cal-week-${width}x${height}.png`);
-  try {
-    const run = await runChromium([
-      '--headless',
-      `--screenshot=${out}`,
-      `--window-size=${width},${height}`,
-      '--virtual-time-budget=8000',
-      '--hide-scrollbars',
-      page,
-    ], 120000);
-    assert.equal(run.status, 0, `chromium exits 0 (stderr: ${(run.stderr ?? '').slice(-500)})`);
-    const dom = await runChromium([
-      '--headless', '--dump-dom',
-      `--window-size=${width},${height}`,
-      '--virtual-time-budget=8000',
-      page,
-    ], 120000);
-    assert.equal(dom.status, 0, 'the probe run exits 0');
-    return { out, dom: dom.stdout };
-  } finally {
-    server.close();
-  }
-}
-
-function mkdirTmp() {
-  const dir = join(tmpdir(), 'accordo-cal-shots');
-  mkdirSync(dir, { recursive: true });
-  return dir;
+  const dir = mkdtempSync(join(tmpdir(), 'accordo-cal-shots-'));
+  const entry = join(dir, 'calendar.html');
+  const formEntry = join(dir, 'calendar-form.html');
+  const out = join(dir, `cal-form-${width}x${height}.png`);
+  writeFileSync(entry, harnessHtml(false));
+  writeFileSync(formEntry, harnessHtml(true));
+  // The fixture and real app assets are local files. All API reads use the
+  // stub, so the browser does not need a network listener.
+  const flags = ['--headless', '--allow-file-access-from-files', `--window-size=${width},${height}`, '--virtual-time-budget=8000'];
+  const dom = await runChromium([...flags, '--dump-dom', pathToFileURL(entry).href], 120000);
+  assert.equal(dom.status, 0, 'the probe run exits 0');
+  const shot = await runChromium([...flags, `--screenshot=${out}`, '--hide-scrollbars', pathToFileURL(formEntry).href], 120000);
+  assert.equal(shot.status, 0, `chromium exits 0 (stderr: ${shot.stderr.slice(-500)})`);
+  return { out, dom: dom.stdout };
 }
 
 function readProbe(dom) {
   const probeHtml = dom.match(/<div id="probe">(.*?)<\/div>/)?.[1] ?? '';
   return JSON.parse(probeHtml.replace(/&quot;/g, '"'));
+}
+
+function assertStableCustomerSearch(suggest) {
+  assert.deepEqual(suggest.resultCounts, [0, 5, 0, 0, 5], 'full and cleared results paint in succession');
+  assert.match(suggest.readError, /Riprova più tardi/, 'a failed read stays visible in the same space');
+  assert.equal(suggest.lastSuggestionReachable, true, 'keyboard focus reaches and reveals the last suggestion');
+  for (const layout of suggest.formLayouts.slice(1)) {
+    assert.deepEqual(layout, suggest.formLayouts[0], 'search results never move the panel, customer or person fields');
+  }
 }
 
 test('the team week renders in a real browser: desktop PNG', { skip: SHOTS_SKIP }, async () => {
@@ -570,6 +500,7 @@ test('the team week renders in a real browser: desktop PNG', { skip: SHOTS_SKIP 
   assert.ok(probe.grid.labelMid === null || Math.abs(probe.grid.labelMid - 120) <= 3, `the 11:00 label sits on the 11:00 line: ${JSON.stringify(probe.grid)}`);
   // backlog:3582d91635cb: homonyms read apart, the form stays on screen.
   assert.ok(probe.suggest, 'the suggestions open in the form');
+  assertStableCustomerSearch(probe.suggest);
   assert.ok(probe.suggest.labels.includes('Ada Rossi · ad…@example.com') && probe.suggest.labels.includes('Ada Rossi · tel. …4567'), JSON.stringify(probe.suggest.labels));
   assert.ok(probe.suggest.top >= 0 && probe.suggest.bottom <= probe.suggest.innerHeight, `the form stays on screen with the suggestions open: ${JSON.stringify(probe.suggest)}`);
   assert.ok(probe.suggest.left >= 0 && probe.suggest.right <= probe.suggest.innerWidth, `the form stays on screen sideways: ${JSON.stringify(probe.suggest)}`);
@@ -588,7 +519,7 @@ test('the team week renders in a real browser: desktop PNG', { skip: SHOTS_SKIP 
   assert.ok(probe.ask.popBottom <= probe.ask.innerHeight && probe.ask.popRight <= probe.ask.innerWidth, `the popover with the question stays on screen: ${JSON.stringify(probe.ask)}`);
   assert.ok(probe.filled.startsWith('marco|2026-10-22|'), `the interpreted draft prefills the manual form (${probe.filled})`);
   assert.ok(probe.form && probe.form.inRail === false && probe.form.forms === 1, `one form, in the popover (${JSON.stringify(probe.form)})`);
-  assert.deepEqual(probe.form.labels, ['Cliente', 'Persona del team', 'Servizio', 'Prezzo (€)', 'Giorno', 'Inizio', 'Fine', 'Note'], 'every field carries its label');
+  assert.deepEqual(probe.form.labels, ['Cliente', 'Persona del team', 'Servizio', 'Prezzo (€)', 'Giorno', 'Inizio', 'Fine', 'Luogo', 'Link riunione', 'Note', 'Si ripete', 'Visibilità'], 'every field carries its label');
   assert.equal(probe.proposals, 2, 'two proposal rows, one Conferma each');
   assert.equal(probe.ghosts, 1, 'one dashed ghost on the Thursday column');
   assert.equal(probe.outside, 1, 'the out-of-hours slot is named under the grid (fetta 8)');
@@ -604,6 +535,7 @@ test('the team week renders in a real browser: phone PNG without sideways scroll
   const probe = readProbe(dom);
   assert.ok(probe.events.some((text) => /^taglio\b/i.test(text)), 'the phone render lists the week events');
   assert.ok(probe.suggest && probe.suggest.top >= 0 && probe.suggest.bottom <= probe.suggest.innerHeight, `phone: the sheet stays on screen with the suggestions open: ${JSON.stringify(probe.suggest)}`);
+  assertStableCustomerSearch(probe.suggest);
   assert.ok(probe.customer && probe.customer.iconRight <= probe.customer.textLeft, `phone: the magnifier never covers the text: ${JSON.stringify(probe.customer)}`);
   assert.ok(probe.customer.placeholderWidth <= probe.customer.room, `phone: the placeholder reads whole: ${JSON.stringify(probe.customer)}`);
   assert.ok(probe.pop, 'the event popover opens on the phone');
