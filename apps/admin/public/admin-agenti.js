@@ -232,6 +232,20 @@ export function spentThisMonthCents(runs, agentSourceKey, nowIso) {
   return total;
 }
 
+/** @param {Array<any>} runs @param {string} agentSourceKey */
+function estimateRunCostCents(runs, agentSourceKey) {
+  const costs = runs
+    .filter((run) => run?.agentSourceKey === agentSourceKey
+      && Number.isInteger(run.costCents) && run.costCents > 0 && run.costCents <= 1_000_000_000)
+    .map((run) => run.costCents)
+    .sort((a, b) => a - b);
+  if (costs.length === 0) return null;
+  const middle = Math.floor(costs.length / 2);
+  return costs.length % 2 === 0
+    ? Math.round((costs[middle - 1] + costs[middle]) / 2)
+    : costs[middle];
+}
+
 /** Two-letter avatar from the agent name. @param {unknown} name */
 export function agentInitials(name) {
   const words = String(name ?? '').trim().split(/\s+/).filter(Boolean);
@@ -1409,6 +1423,25 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       costWrap.appendChild(el(documentNode, 'span', 'bo-agent-cost-label', `€ a giro · tetto ${card.capLabel ?? ''}`.replace(/ · tetto $/, '')));
       costWrap.appendChild(cost);
       form.appendChild(costWrap);
+      // Backlog 086c6656c5df: confirm the median of the recorded positive
+      // costs for this agent. The manual field also works without history.
+      const estimate = estimateRunCostCents(state.runs, card.sourceKey);
+      if (estimate !== null) {
+        const useEstimate = uiButton(documentNode, {
+          variant: 'secondary', small: true,
+          label: draft.busy ? 'Invio…' : `Usa ${formatAmount(estimate, 'EUR')} a giro`,
+          attrs: { type: 'button', 'data-action': 'cost-suggest' },
+        });
+        useEstimate.disabled = draft.busy;
+        useEstimate.addEventListener('click', () => {
+          if (draft.busy || input.value.trim() === '') return;
+          draft.text = input.value;
+          draft.cost = (estimate / 100).toFixed(2);
+          const release = uiHold(useEstimate, 'Invio…');
+          void sendInstruction(card).finally(release);
+        });
+        form.appendChild(useEstimate);
+      }
     }
     const send = uiButton(documentNode, { variant: 'primary', label: draft.busy ? 'Invio…' : 'Affida', attrs: { type: 'submit', 'data-action': 'talk' } });
     send.disabled = draft.busy;
@@ -1429,6 +1462,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       const unclear = el(documentNode, 'div', 'bo-agent-unclear');
       const proposal = draft.unclear;
       unclear.appendChild(el(documentNode, 'p', null, `${PHRASE_UNCLEAR_NOTE} «${proposal.phrase}»`));
+      if (proposal.costPerRunCents > 0) {
+        unclear.appendChild(el(documentNode, 'p', null, `Costo stimato: ${formatAmount(proposal.costPerRunCents, 'EUR')} a giro.`));
+      }
       const once = uiButton(documentNode, { variant: 'secondary', small: true, label: 'Fallo una volta, adesso', attrs: { type: 'button', 'data-action': 'once' } });
       once.disabled = draft.busy;
       once.addEventListener('click', () => { void sendInstruction(card, proposal); });
