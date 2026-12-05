@@ -72,8 +72,8 @@ export const AGENT_STATUS_LABEL = Object.freeze({ active: 'Attivo', paused: 'In 
  * that signal; until then the catalogue is the whole truth.
  */
 export const AGENT_NO_ENGINE_LABEL = 'Pronto, in attesa del motore';
-export const AGENT_NO_ENGINE_NOTE = 'Non viene dal catalogo: in questo spazio lavorano solo gli agenti del catalogo. '
-  + 'Resta nel tuo team e aspetta il motore, oppure scegli un agente dal catalogo qui sotto.';
+export const AGENT_NO_ENGINE_NOTE = 'Gli agenti che crei tu restano nel team e aspettano il motore: in questo spazio lavorano solo '
+  + 'quelli del catalogo qui sotto.';
 
 /** A hand-written agent waits for the engine after Affida: the outcome says so. */
 export const AGENT_WAIT_ENGINE_DONE = 'Per ora aspetta il motore: parte da solo appena arriva.';
@@ -692,6 +692,9 @@ export function isPhraseUnclear(error) {
 export const PHRASE_UNCLEAR_NOTE = 'Non ho capito ogni quanto farlo. Puoi scrivere per esempio «ogni lunedì» o «ogni giorno», '
   + 'oppure farlo fare una volta sola, adesso.';
 
+/** After the operator confirms a one-time assignment. */
+export const PHRASE_ONCE_FALLBACK_NOTE = 'Non c’era ogni quanto farlo, quindi parte una volta, adesso. Per ripeterlo scrivi per esempio «ogni lunedì».';
+
 /** Italian message for a refused instruction. @param {unknown} error */
 export function assignErrorText(error) {
   if (error && typeof error === 'object' && /** @type {any} */ (error).code === 'AGENT_COST_ESTIMATE_REQUIRED') return AGENT_COST_NEEDED_NOTE;
@@ -713,6 +716,9 @@ export const NEW_AGENT_PENDING_NOTE = 'Non so se l’agente è stato creato. Rip
 
 /** Two agents of one space never answer to the same @name (create-agent AGENT_NAME_TAKEN). */
 export const AGENT_NAME_TAKEN_NOTE = 'C’è già un agente con questo nome nel tuo team: scegline un altro.';
+
+/** An empty Nome reads this: the name is missing, never taken. */
+export const AGENT_NAME_MISSING_NOTE = 'Dagli un nome: è quello che scrivi dopo la @.';
 
 /**
  * The error one field of «Nuovo agente» shows: the live check of Nome
@@ -750,7 +756,7 @@ export function checkNewAgent(form, agents = []) {
   // create-agent keeps instructions on one line: the lines of the textarea
   // join with a space, never a 400 for an Enter the operator typed.
   const instructions = line(form?.instructions);
-  if (name === '') return { error: 'Dagli un nome: è quello che scrivi dopo la @.', field: 'name' };
+  if (name === '') return { error: AGENT_NAME_MISSING_NOTE, field: 'name' };
   if (name.length > NEW_AGENT_LIMITS.name) return { error: `Il nome è troppo lungo: al massimo ${NEW_AGENT_LIMITS.name} caratteri.`, field: 'name' };
   if (role === '') return { error: 'Scrivi in poche parole di cosa si occupa.', field: 'role' };
   if (role.length > NEW_AGENT_LIMITS.role) return { error: `«Di cosa si occupa» è troppo lungo: al massimo ${NEW_AGENT_LIMITS.role} caratteri.`, field: 'role' };
@@ -812,8 +818,10 @@ export function renderTeamAgentRows(doc, agents) {
     identity.appendChild(names);
     item.appendChild(identity);
     item.appendChild(uiBadge(doc, { authority: 'agent', text: 'Agente' }));
-    const link = el(doc, 'a', 'bo-agent-team-link', AGENT_STATUS_LABEL[row.status === 'paused' ? 'paused' : 'active']);
+    const statusLabel = AGENT_STATUS_LABEL[row.status === 'paused' ? 'paused' : 'active'];
+    const link = el(doc, 'a', 'bo-agent-team-link', statusLabel);
     link.setAttribute('href', '#/agenti');
+    link.setAttribute('aria-label', `Stato di ${String(row.name).trim()}: ${statusLabel}`);
     item.appendChild(link);
     wrap.appendChild(item);
   }
@@ -936,7 +944,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     runs: /** @type {Array<any>} */ ([]),
     capped: false,
     unavailable: /** @type {Array<string>} */ ([]),
-    /** @type {Map<string, { text: string, busy: boolean, error: string, unclear: boolean, done: string, attempt: any }>} */
+    /** @type {Map<string, { text: string, busy: boolean, error: string, unclear: { phrase: string, costPerRunCents: number } | null, done: string, attempt: any }>} */
     drafts: new Map(),
     /** slug being added, or null */
     adding: /** @type {string | null} */ (null),
@@ -952,6 +960,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
      * @type {{ key: string, text: string } | null}
      */
     editSaved: null,
+    // Restyle 19/11 (ac104d4ff904): the card a notice belongs to — the
+    // line lands on that card, where the eye is, not under the page title.
+    noticeKey: null,
     /**
      * backlog:1f7cb20d3c30: the open «Nuovo agente» panel, or null.
      * `pending` is the body of a create whose answer was lost: the panel
@@ -1014,7 +1025,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
   }
 
   function draftOf(key) {
-    if (!state.drafts.has(key)) state.drafts.set(key, { text: '', cost: '', busy: false, error: '', unclear: false, done: '', attempt: null });
+    if (!state.drafts.has(key)) state.drafts.set(key, { text: '', cost: '', busy: false, error: '', unclear: null, done: '', attempt: null });
     return /** @type {any} */ (state.drafts.get(key));
   }
 
@@ -1063,6 +1074,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     state.adding = slug;
     state.addError = '';
     state.notice = '';
+    state.noticeKey = null;
     paint();
     try {
       // One key per (space, slug) until it succeeds (review #661 P3).
@@ -1143,6 +1155,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     decision.error = '';
     decision.unavailable = false;
     state.notice = '';
+    state.noticeKey = null;
     state.daFareError = '';
     const keyId = kind === 'revise' ? `revise:${String(extra.index)}:${JSON.stringify(extra.payload)}` : kind;
     if (!decision.keys.has(keyId)) decision.keys.set(keyId, issueAdminKey());
@@ -1218,7 +1231,13 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     }
   }
 
-  async function sendInstruction(agent, once = false) {
+  /**
+   * @param {any} agent
+   * @param {{ phrase: string, costPerRunCents: number } | null} [proposal]
+   *   The original words and cost stay together even if the user edits
+   *   during the request (#1072).
+   */
+  async function sendInstruction(agent, proposal = null) {
     // Review #661: the shell space may have changed under this screen.
     // Never write to the space left behind: repaint on the active one.
     if (readSpace() !== state.space) {
@@ -1226,11 +1245,12 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       return;
     }
     const draft = draftOf(agent.sourceKey);
-    const phrase = draft.text.trim();
+    const phrase = proposal !== null ? proposal.phrase : draft.text.trim();
     if (draft.busy || phrase === '' || !state.space) return;
+    if (proposal === null) draft.unclear = null;
     // backlog:1f7cb20d3c30: a capped agent needs the cost of one run.
-    let costPerRunCents = 0;
-    if (agent.capCents !== null && agent.capCents !== undefined) {
+    let costPerRunCents = proposal !== null ? proposal.costPerRunCents : 0;
+    if (proposal === null && agent.capCents !== null && agent.capCents !== undefined) {
       const cents = parseEuroToCents(String(draft.cost ?? ''));
       if (cents === null || cents <= 0) {
         draft.error = AGENT_COST_NEEDED_NOTE;
@@ -1246,16 +1266,21 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     paint();
     draft.attempt = assignAttempt(draft.attempt, { spaceId: state.space, agentSourceKey: agent.sourceKey, phrase, costPerRunCents });
     try {
-      const made = await assignToAgent(bound, draft.attempt, { once, nowIso: now() });
+      const made = await assignToAgent(bound, draft.attempt, { once: proposal !== null, nowIso: now() });
       draft.busy = false;
-      draft.unclear = false;
-      draft.text = '';
-      draft.cost = '';
+      draft.unclear = null;
+      // What was typed during «Invio…» is a new incarico in the making: only
+      // the words that were sent leave the field.
+      if (draft.text.trim() === phrase) {
+        draft.text = '';
+        draft.cost = '';
+      }
       draft.attempt = null;
       // Backlog 7d169a3b1dd2: Affida says what the incarico does next — a
       // hand-written agent with no engine waits for it, a paused one stays
       // off until Riattiva.
       draft.done = `Incarico dato a ${agent.name}: ${made ? describeSchedule(made).toLowerCase() : 'registrato'}.`
+        + (proposal !== null ? ` ${PHRASE_ONCE_FALLBACK_NOTE}` : '')
         + (agent.engine === false ? ` ${AGENT_WAIT_ENGINE_DONE}` : '')
         + (agent.status === 'paused' ? ` ${agent.name} ${AGENT_PAUSED_DONE}` : '');
       if (await reload()) paint();
@@ -1264,8 +1289,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       scheduleFollowups();
     } catch (error) {
       draft.busy = false;
-      if (isPhraseUnclear(error)) {
-        draft.unclear = true;
+      if (isPhraseUnclear(error) && proposal === null) {
+        // backlog:086c6656c5df: show a one-time schedule and wait for consent.
+        draft.unclear = { phrase, costPerRunCents };
       } else {
         draft.error = assignErrorText(error);
       }
@@ -1301,7 +1327,16 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     if (state.editSaved !== null && state.editSaved.key === card.sourceKey) {
       const saved = el(documentNode, 'p', 'bo-agent-done', state.editSaved.text);
       saved.setAttribute('role', 'status');
+      // backlog:26afd13657c5 (ritorno 2): dopo Salva il fuoco va alla
+      // conferma — un <p> non lo prende senza tabindex.
+      saved.setAttribute('tabindex', '-1');
       box.appendChild(saved);
+    }
+    if (state.notice !== '' && state.noticeKey === card.sourceKey) {
+      const said = el(documentNode, 'p', 'bo-agent-done', state.notice);
+      said.setAttribute('role', 'status');
+      said.setAttribute('tabindex', '-1');
+      box.appendChild(said);
     }
 
     const facts = el(documentNode, 'dl', 'bo-agent-facts');
@@ -1314,7 +1349,6 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       facts.appendChild(row);
     }
     box.appendChild(facts);
-    if (!card.engine) box.appendChild(el(documentNode, 'p', 'bo-agent-noengine', AGENT_NO_ENGINE_NOTE));
 
     if (card.assignments.length > 0) {
       // Backlog «Agenti: layout delle card»: the newest two incarichi as
@@ -1340,9 +1374,16 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       box.appendChild(el(documentNode, 'p', 'bo-muted bo-agent-noassign', 'Nessun incarico per ora.'));
     }
 
+    // Restyle 19/11: a paused agent takes no incarico — its card offers
+    // Riattiva (below) as the one way forward, not Affida.
+    if (card.status === 'paused') {
+      box.appendChild(el(documentNode, 'p', 'bo-muted bo-agent-paused-note', 'In pausa: riattivalo per dargli un incarico.'));
+      if (card.id !== null) box.appendChild(renderManage(card));
+      return box;
+    }
     // Talk to the agent like to a colleague: one line, one button.
     const draft = draftOf(card.sourceKey);
-    const form = el(documentNode, 'form', 'bo-agent-talk');
+    const form = el(documentNode, 'form', card.capCents !== null ? 'bo-agent-talk bo-agent-talk--cost' : 'bo-agent-talk');
     const input = el(documentNode, 'input', 'ui-field bo-agent-input');
     input.setAttribute('type', 'text');
     input.setAttribute('name', `talk-${card.sourceKey}`);
@@ -1360,10 +1401,14 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       cost.setAttribute('inputmode', 'decimal');
       cost.setAttribute('name', `cost-${card.sourceKey}`);
       cost.setAttribute('aria-label', `Quanto costa un giro di ${card.name}, in euro`);
-      cost.setAttribute('placeholder', '€ a giro');
+      cost.setAttribute('placeholder', 'es. 0,10');
       cost.value = draft.cost;
       cost.addEventListener('input', () => { draft.cost = String(cost.value ?? ''); });
-      form.appendChild(cost);
+      // Restyle 19/11: the field says what it is and why, beside it.
+      const costWrap = el(documentNode, 'label', 'bo-agent-cost-wrap');
+      costWrap.appendChild(el(documentNode, 'span', 'bo-agent-cost-label', `€ a giro · tetto ${card.capLabel ?? ''}`.replace(/ · tetto $/, '')));
+      costWrap.appendChild(cost);
+      form.appendChild(costWrap);
     }
     const send = uiButton(documentNode, { variant: 'primary', label: draft.busy ? 'Invio…' : 'Affida', attrs: { type: 'submit', 'data-action': 'talk' } });
     send.disabled = draft.busy;
@@ -1377,15 +1422,16 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       // the press; the repaint keeps it from draft.busy, and a press that
       // writes nothing (empty line) gets the button back.
       const release = uiHold(send, 'Invio…');
-      void sendInstruction(card, false).finally(() => release());
+      void sendInstruction(card).finally(() => release());
     });
     box.appendChild(form);
     if (draft.unclear) {
       const unclear = el(documentNode, 'div', 'bo-agent-unclear');
-      unclear.appendChild(el(documentNode, 'p', null, PHRASE_UNCLEAR_NOTE));
+      const proposal = draft.unclear;
+      unclear.appendChild(el(documentNode, 'p', null, `${PHRASE_UNCLEAR_NOTE} «${proposal.phrase}»`));
       const once = uiButton(documentNode, { variant: 'secondary', small: true, label: 'Fallo una volta, adesso', attrs: { type: 'button', 'data-action': 'once' } });
       once.disabled = draft.busy;
-      once.addEventListener('click', () => { void sendInstruction(card, true); });
+      once.addEventListener('click', () => { void sendInstruction(card, proposal); });
       unclear.appendChild(once);
       box.appendChild(unclear);
     }
@@ -1436,7 +1482,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     }
     const retireEntry = state.retiring.get(card.sourceKey) ?? null;
     const retire = uiButton(documentNode, {
-      variant: 'secondary', small: true,
+      variant: paused ? 'primary' : 'secondary', small: true,
       label: paused ? 'Riattiva' : 'Ritira',
       attrs: { type: 'button', 'data-action': 'retire-agent' },
     });
@@ -1692,6 +1738,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       const top = Math.ceil((Number.isFinite(barHeight) ? barHeight : 0) + FIELD_SCROLL_GAP);
       note.setAttribute('style', `scroll-margin-top: ${top}px; scroll-margin-bottom: ${FIELD_SCROLL_GAP}px`);
       if (typeof note.scrollIntoView === 'function') note.scrollIntoView({ block: 'nearest' });
+      // backlog:26afd13657c5 (ritorno 2, supervisore 19/11): dopo Salva il
+      // fuoco va alla conferma — lo scroll da solo non basta a chi non vede.
+      if (typeof note.focus === 'function') note.focus({ preventScroll: true });
     } catch {
       // A note that cannot scroll is still painted: the line stays.
     }
@@ -1738,7 +1787,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       panel.appendChild(error);
     }
     const fieldRow = (fieldKey, text, id, control, hint = null) => {
-      const row = el(documentNode, 'div', 'ui-field-row bo-seq-field');
+      const row = el(documentNode, 'div', `ui-field-row bo-seq-field bo-agent-new-${fieldKey}`);
       const label = el(documentNode, 'label', 'ui-label bo-seq-field-label', text);
       label.setAttribute('for', id);
       control.setAttribute('id', id);
@@ -1771,15 +1820,33 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     // backlog:f06d06f242d6: a name already in the team shows at once, while
     // typing — not after the other fields — and goes as soon as it changes.
     const checkName = () => {
-      // An empty name is said at Crea, not while typing — but a stale
-      // live line goes at once, so an empty Nome never keeps showing
-      // «already taken» while Crea has not spoken yet.
+      // backlog:776cf3469e64 — an emptied Nome reads the missing-name error
+      // at once: a stale «already taken» live line must never cover an
+      // empty field. fieldErrorOf already prefers this line over Crea's,
+      // so Crea's refusal (error/field) stays untouched here.
+      // backlog:c9c266c352d2 — Crea's paint removes the focused input, and
+      // the blur on it runs this check mid-paint: clearing error/field
+      // then would wipe the refusal submitNewAgent just set, and
+      // focusFieldError would get a null field and never scroll the row
+      // under the sticky top bar (f06d06f242d6).
       if (String(form.name ?? '').replace(/^\s*@*\s*/, '').trim() === '') {
-        if (form.nameError === '') return;
-        form.nameError = '';
+        form.nameError = AGENT_NAME_MISSING_NOTE;
+        // Review rev-agent-crm-1144-1f32e02ea8 (P2): a stale server refusal
+        // is cleared in state too, or the next repaint rebuilt from state
+        // restores the 409 banner over the empty Nome. Narrowly guarded to
+        // the taken-with-no-field shape: Crea on an empty Nome never posts
+        // (the client check blocks it), so TAKEN here is always stale — a
+        // fresh Crea refusal (c9c266c352d2 blur race) is never wiped.
+        if (form.error === AGENT_NAME_TAKEN_NOTE && form.field === null) form.error = '';
         const cleared = fieldErrorOf(form, 'name');
         if (cleared !== '') showFieldError(nameRow, name, cleared);
         else clearFieldError(nameRow, name);
+        for (const child of [...(panel.childNodes ?? [])]) {
+          if (child?.getAttribute?.('class') !== 'bo-seq-create-error') continue;
+          if (child?.getAttribute?.('data-field-error') === 'true') continue;
+          if (child?.textContent !== AGENT_NAME_TAKEN_NOTE) continue;
+          if (typeof panel.removeChild === 'function') panel.removeChild(child);
+        }
         return;
       }
       const checked = checkNewAgent({ name: form.name, role: 'x', instructions: 'x' }, state.agents);
@@ -1867,6 +1934,8 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       const name = typeof answer?.agent?.name === 'string' ? answer.agent.name : body.name;
       state.newAgent = null;
       state.notice = `${name} è entrato nel tuo team.`;
+      state.noticeKey = typeof answer?.agent?.agentSourceKey === 'string' ? answer.agent.agentSourceKey
+        : (typeof answer?.agent?.sourceKey === 'string' ? answer.agent.sourceKey : `custom-agent:${state.space}:${body.key}`);
       if (await reload()) paint();
       else paint();
       focusIn('button[data-action="new-agent"]');
@@ -2003,6 +2072,11 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       state.editSaved = { key: card.sourceKey, text: `${checked.body.name} aggiornato.` };
       if (await reload()) paint();
       else paint();
+      // backlog:26afd13657c5 (ritorno 2, supervisore 19/11): il pannello si
+      // è chiuso sopra la card e la pagina è restata scorsa — la conferma
+      // restava fuori schermo. La pagina scorre alla card salvata e il
+      // fuoco va alla conferma.
+      revealNotice();
     } catch (error) {
       form.busy = false;
       if (isDecisionUnavailable(error)) {
@@ -2065,6 +2139,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       // backlog:90aeebe5655d: dopo Ritira il messaggio usa la parola del
       // badge (AGENT_STATUS_LABEL.paused), mai «ritirato» — stesso stato,
       // stessa parola, come già fa il lato Riattiva qui sotto.
+      state.noticeKey = card.sourceKey;
       state.notice = pause
         ? `${card.name} ${lowerFirst(AGENT_STATUS_LABEL.paused)}: resta nel team ma non riceve più incarichi.`
         : `${card.name} riattivato: ${lowerFirst(card.engine ? AGENT_STATUS_LABEL.active : AGENT_NO_ENGINE_LABEL)}.`;
@@ -2115,6 +2190,9 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
         text: 'Scegline uno dal catalogo qui sotto, oppure creane uno nuovo: entra nel team e puoi dargli il primo incarico.',
       }));
     } else {
+      // Restyle 19/11: the «solo il catalogo» note once for the section,
+      // not repeated on every card that waits for the engine.
+      if (cards.some((card) => !card.engine)) section.appendChild(el(documentNode, 'p', 'bo-agent-noengine', AGENT_NO_ENGINE_NOTE));
       const grid = el(documentNode, 'div', 'bo-agent-grid');
       for (const card of cards) grid.appendChild(renderAgentCard(card));
       section.appendChild(grid);
@@ -2377,9 +2455,13 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     }
     // backlog:92829060f8ff: the line is an avviso — the screen reader
     // announces it where it landed.
-    if (state.notice !== '') {
+    const nowIso = now();
+    const cards = buildAgentCards({ agents: state.agents, assignments: state.assignments, runs: state.runs, nowIso, catalog: state.catalog });
+    const noticeOnCard = state.noticeKey !== null && cards.some((card) => card.sourceKey === state.noticeKey);
+    if (state.notice !== '' && !noticeOnCard) {
       const done = el(documentNode, 'p', 'bo-agent-done', state.notice);
       done.setAttribute('role', 'status');
+      done.setAttribute('tabindex', '-1');
       page.appendChild(done);
     }
     if (state.unavailable.length > 0) {
@@ -2389,8 +2471,6 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
     if (state.capped) {
       page.appendChild(el(documentNode, 'p', 'bo-muted', `Mostro i primi ${AGENTI_READ_LIMIT} elementi per elenco.`));
     }
-    const nowIso = now();
-    const cards = buildAgentCards({ agents: state.agents, assignments: state.assignments, runs: state.runs, nowIso, catalog: state.catalog });
     renderMine(page, cards);
     renderDaFare(page, buildDaFare({ runs: state.runs, agents: state.agents, assignments: state.assignments }));
     renderCatalog(page, buildCatalogItems({ catalog: state.catalog, agents: state.agents }));
@@ -2420,6 +2500,7 @@ export function createAgentiView({ doc = null, mount, client, submissions, stora
       state.editing.clear();
       state.retiring.clear();
       state.notice = '';
+    state.noticeKey = null;
       state.editSaved = null;
       state.addError = '';
     }

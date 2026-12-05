@@ -73,3 +73,20 @@ test('bf1bc20a: no origin, no URL — even with a good publicPath', () => {
   assert.equal(offerShareUrlFromAnswer('ftp://spazio.example', { token: TOKEN, publicPath: PUBLIC_PATH }), null);
   assert.equal(offerShareUrlFromAnswer(null, { token: TOKEN, publicPath: PUBLIC_PATH }), null);
 });
+
+test('bf1bc20a P1: a publicPath whose token differs from result.token never paints', () => {
+  const other = `/w/${SPACE}/q/${'d'.repeat(64)}`;
+  assert.equal(offerShareUrlFromAnswer(ORIGIN, { token: TOKEN, publicPath: other }), `${ORIGIN}/q/${TOKEN}`);
+  assert.equal(offerShareUrlFromAnswer(ORIGIN, { publicPath: PUBLIC_PATH }), null, 'no minted token: the path alone is not trusted');
+});
+
+test('bf1bc20a P2: a token segment with surrounding spaces is rejected, never rebuilt untrimmed', () => {
+  assert.equal(
+    offerShareUrlFromAnswer(ORIGIN, { token: TOKEN, publicPath: `/w/${SPACE}/q/${TOKEN} ` }),
+    `${ORIGIN}/q/${TOKEN}`,
+  );
+  assert.equal(
+    offerShareUrlFromAnswer(ORIGIN, { token: TOKEN, publicPath: `/w/${SPACE}/q/ ${TOKEN}` }),
+    `${ORIGIN}/q/${TOKEN}`,
+  );
+});

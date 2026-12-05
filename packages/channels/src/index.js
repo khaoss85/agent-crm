@@ -276,6 +276,7 @@ export function buildChannelConnectionActions(config = {}) {
  *   spacePermissions?: { capabilities?: Array<any> },
  *   llm?: { capabilities?: Array<any> },
  *   interactions?: { capabilities?: Array<any> },
+ *   calendarReads?: Parameters<typeof createChannelOperations>[0]['calendarReads'],
  * }} [options] `resolveSecret` is the deployment's custody edge; `tenantId`
  *   namespaces the jobs table inside the bound instance. Both are required
  *   because a package that sends without them would invent custody.
@@ -297,6 +298,8 @@ export function buildChannelConnectionActions(config = {}) {
  *   proven send with a host subject as that subject's outbound timeline
  *   row. Optional too — sends without a subject, or without the package
  *   composed, keep today's behavior exactly.
+ *   `calendarReads` optionally supplies the deployment's per-space calendar
+ *   poll tally for sync activity. It may return rows or a promise of rows.
  */
 export function createChannelsPackage(options = {}) {
   const registries = new ChannelRegistries({ channelAdapters: options.channelAdapters ?? [] });
@@ -362,6 +365,7 @@ export function createChannelsPackage(options = {}) {
         permissionGate: openPermissionGate(gateOffered, runtime),
         llm: openLlmComplete(llmOffered, runtime),
         interactionLog: openInteractionLog(logOffered, runtime),
+        calendarReads: options.calendarReads,
       });
       composedByRuntime.set(runtime, composed);
     }

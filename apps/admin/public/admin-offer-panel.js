@@ -25,6 +25,13 @@ export const OFFER_PROMPT_MAX = 500;
 export const OFFER_DRAFT_PATH = '/api/customer-hub/offers/draft';
 
 /**
+ * Voce 05dac489: the highest offer value the edit saves, in cents
+ * (1.000.000 €) — mirrors the framework's MAX_OPPORTUNITY_VALUE_CENTS.
+ * The server stays authoritative and refuses anything higher with 400.
+ */
+export const MAX_OFFER_VALUE_CENTS = 100_000_000;
+
+/**
  * Euro text to integer cents, or null. Reads the Italian form the field
  * shows («1.250,00», «350,5») and the plain one («350», «12.30»); a dotted
  * thousand without a comma («1.250») stays refused as ambiguous.
@@ -98,7 +105,9 @@ function offerShareMountPath(publicPath) {
     if (i === 8 || i === 13 || i === 18 || i === 23) continue;
     if (!hex.includes(space[i])) return null;
   }
-  if (offerSharePath(parts[4]) === null) return null;
+  // The token segment must be the bare 64-hex token: no trimming, so the path
+  // we paint is exactly the path we validated.
+  if (parts[4] !== parts[4].trim() || offerSharePath(parts[4]) === null) return null;
   return `/w/${space}/q/${parts[4]}`;
 }
 
@@ -112,19 +121,21 @@ function offerShareMountPath(publicPath) {
  * and without a token there is no URL at all, never a throw.
  */
 export function offerShareUrlFromAnswer(origin, result) {
+  const token = result !== null && typeof result === 'object' && typeof result.token === 'string'
+    ? result.token
+    : null;
   const mountPath = offerShareMountPath(
     result !== null && typeof result === 'object' ? result.publicPath : undefined,
   );
-  if (mountPath !== null) {
+  // The path is trusted only when its token is the one minted in this very
+  // answer: a publicPath for another token never paints.
+  if (mountPath !== null && token !== null && mountPath.endsWith(`/q/${token.trim()}`)) {
     let base = typeof origin === 'string' ? origin.trim() : '';
     while (base.endsWith('/')) base = base.slice(0, -1);
     if (base === '') return null;
     if (!base.startsWith('http://') && !base.startsWith('https://')) return null;
     return `${base}${mountPath}`;
   }
-  const token = result !== null && typeof result === 'object' && typeof result.token === 'string'
-    ? result.token
-    : null;
   return offerShareUrl(origin, token);
 }
 
@@ -138,8 +149,35 @@ export function offerShareMessage({ offerName, url, expiresAt } = {}) {
   if (typeof url !== 'string' || url.trim() === '') return null;
   const name = typeof offerName === 'string' && offerName.trim() !== '' ? `l’offerta «${offerName.trim()}»` : 'la tua offerta';
   const day = italianDay(typeof expiresAt === 'string' ? expiresAt : null);
-  const expiry = day !== null ? ` Il link scade il ${day}.` : '';
+  // backlog:30323bca: i giorni che iniziano per vocale (1, 8, 11) vogliono
+  // l’elisione («scade l’8 dic»), gli altri tengono «il».
+  const dayNumber = day !== null ? day.split(' ')[0] : null;
+  const expiry = day !== null
+    ? (dayNumber !== null && ['1', '8', '11'].includes(dayNumber) ? ` Il link scade l’${day}.` : ` Il link scade il ${day}.`)
+    : '';
   return `Ciao, ecco ${name}: ${url.trim()}.${expiry} Aprilo senza account: vedi righe e totali, e puoi accettare o rifiutare.`;
+}
+
+/**
+ * backlog:e5de90ac5daf: the one status line for a live link the server keeps
+ * but never resends (share-link answers alreadyExisted with no token — a
+ * link minted in another session). The scheda and the offer page read these
+ * exact words; the scheda links «pagina offerta» to the offer page, where
+ * «Crea un nuovo link» mints a fresh one. One status line, never a toast.
+ */
+export const OFFER_SHARE_LIVE_LINK_LOST = 'Il link esiste già ma non è visibile qui. Premi «Crea un nuovo link» nella pagina offerta: il vecchio smetterà di funzionare.';
+
+/**
+ * backlog:78f79b0768ac: how a share link reads on screen — host and the first
+ * characters of the token, never the 64-character URL. The whole URL stays
+ * in the link's href and on the clipboard; this label is only for the eye.
+ * @param {string} url
+ */
+export function offerShareShortLabel(url) {
+  const text = typeof url === 'string' ? url.trim() : '';
+  const match = /^https?:\/\/([^/]+)\/q\/([0-9a-f]{64})$/.exec(text);
+  if (match === null) return 'link dell’offerta';
+  return `${match[1]}/q/${match[2].slice(0, 6)}…`;
 }
 
 /** The quantity of one chosen chip: its own field for a per-unit price, else 1. */

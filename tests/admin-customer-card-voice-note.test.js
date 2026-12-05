@@ -103,9 +103,10 @@ const flush = async (rounds = 10) => {
 };
 
 async function open(options = {}) {
-  const { dictate, ...clientOptions } = options;
+  const { dictate, recognition, ...clientOptions } = options;
   const client = fakeClient(clientOptions);
   const doc = createFakeDocument();
+  if (recognition) doc.defaultView = { SpeechRecognition: recognition };
   const mount = createMount();
   const toasts = [];
   const view = createCustomerCardView({
@@ -322,4 +323,187 @@ test('5036bc435465: device dictation reads array-like results without Symbol.ite
   captured.onend();
   handle.stop();
   assert.deepEqual(ended, [true], 'the end still closes the dictation');
+});
+
+// Restyle 19/11 (Dan, foto Presti): the three draft fields stay in the DOM
+// but out of sight until there is a draft, the AI is off, or the operator
+// asks to write them; the toggle says whether the panel is open.
+const draftWrapOf = (mount) => mount.findAll('div')
+  .find((node) => String(node.getAttribute('class') ?? '').split(/\s+/).includes('bo-scheda-voice-draft')) ?? null;
+
+test('restyle 19/11: the draft is hidden until «Ordina con l’AI» fills it', async () => {
+  const hooksLog = [];
+  const { mount } = await open({ dictate: stubDictate(hooksLog) });
+  assert.equal(byAction(mount, 'dictate-note').getAttribute('aria-expanded'), 'false');
+  await openPanel(mount);
+  assert.equal(byAction(mount, 'dictate-note').getAttribute('aria-expanded'), 'true', 'the toggle says the panel is open');
+  assert.equal(draftWrapOf(mount).getAttribute('hidden'), '', 'no empty draft fields before a draft exists');
+  field(mount, 'voiceNoteText').value = 'il cliente richiama lunedì';
+  byAction(mount, 'structure-voice-note').listeners.click[0]();
+  await flush();
+  assert.equal(draftWrapOf(mount).getAttribute('hidden'), null, 'the ordered draft is shown');
+  assert.equal(byAction(mount, 'voice-draft-manual').getAttribute('hidden'), '', 'the hand-writing offer steps aside');
+});
+
+test('restyle 19/11: «Scrivi tu» shows the draft fields without the AI', async () => {
+  const { mount } = await open();
+  await openPanel(mount);
+  byAction(mount, 'voice-draft-manual').listeners.click[0]();
+  await flush();
+  assert.equal(draftWrapOf(mount).getAttribute('hidden'), null);
+});
+
+test('restyle 19/11: with the AI off the draft opens for hand editing', async () => {
+  const { mount } = await open({
+    voiceRefusal: Object.assign(new Error('no model'), { status: 409, code: 'VOICE_NOTE_UNAVAILABLE' }),
+  });
+  await openPanel(mount);
+  field(mount, 'voiceNoteText').value = 'appunti della chiamata';
+  byAction(mount, 'structure-voice-note').listeners.click[0]();
+  await flush();
+  assert.ok(mount.textContent.includes('L’AI non è attiva in questo spazio'));
+  assert.equal(draftWrapOf(mount).getAttribute('hidden'), null, 'the sentence says the draft is below: it is');
+});
+
+test('review #1065 P2: the draft opened by «Scrivi tu» stays open through a repaint, empty fields included', async () => {
+  const { mount, view } = await open();
+  await openPanel(mount);
+  byAction(mount, 'voice-draft-manual').listeners.click[0]();
+  await flush();
+  assert.equal(draftWrapOf(mount).getAttribute('hidden'), null);
+  // A section landing repaints the scheda while the fields are still empty.
+  await view.renderCard('contact', 'c1');
+  await flush();
+  assert.equal(draftWrapOf(mount).getAttribute('hidden'), null, 'the open draft does not vanish');
+  assert.equal(byAction(mount, 'voice-draft-manual').getAttribute('hidden'), '', '«Scrivi tu» stays aside');
+});
+
+test('review #1065 P2: with the AI off the opened draft stays open through a repaint', async () => {
+  const { mount, view } = await open({
+    voiceRefusal: Object.assign(new Error('no model'), { status: 409, code: 'VOICE_NOTE_UNAVAILABLE' }),
+  });
+  await openPanel(mount);
+  field(mount, 'voiceNoteText').value = 'appunti della chiamata';
+  byAction(mount, 'structure-voice-note').listeners.click[0]();
+  await flush();
+  await view.renderCard('contact', 'c1');
+  await flush();
+  assert.equal(draftWrapOf(mount).getAttribute('hidden'), null);
+});
+
+test('verifica Mac 19/11: a refused dictation (400) says what to do and opens the draft, never «L’AI non ha risposto»', async () => {
+  const { mount } = await open({
+    voiceRefusal: Object.assign(new Error('il dettato non è valido'), { status: 400, code: 'VALIDATION_ERROR' }),
+  });
+  await openPanel(mount);
+  field(mount, 'voiceNoteText').value = 'Prova Accordo: il cliente richiama lunedì';
+  byAction(mount, 'structure-voice-note').listeners.click[0]();
+  await flush();
+  assert.ok(mount.textContent.includes('L’AI non è riuscita a ordinare questo testo'));
+  assert.ok(!mount.textContent.includes('L’AI non ha risposto'));
+  assert.equal(draftWrapOf(mount).getAttribute('hidden'), null, 'the draft opens to split it by hand');
+});
+
+test('verifica Mac 19/11: only the written parts of the draft land in the note', async () => {
+  const { mount, client } = await open();
+  await openPanel(mount);
+  byAction(mount, 'voice-draft-manual').listeners.click[0]();
+  await flush();
+  field(mount, 'voiceRiassunto').value = 'Vuole provare prima di Natale.';
+  byAction(mount, 'save-voice-note').listeners.click[0]();
+  await flush();
+  const saved = client.writes.find((write) => write.path === '/api/customer-hub/notes');
+  assert.ok(saved, 'the note is written');
+  assert.equal(saved.body.body, 'Riassunto: Vuole provare prima di Natale.', 'no empty «Decisioni:» or «Prossimi passi:»');
+});
+
+// Voce 8f1dbd7a3c5e (pannello «Detta nota vocale»): con il permesso del
+// microfono non concesso il pannello non dice solo «Dettato fermo» — dice
+// che il microfono è bloccato e come andare avanti (abilitarlo o scrivere
+// il testo). Il testo sulla privacy dell'audio è vero per il motore usato
+// (Web Speech API: il browser sceglie dove elaborare l'audio).
+test('8f1dbd7a3c5e: a denied microphone says it is blocked and how to go on, never just «Dettato fermo»', async () => {
+  const hooksLog = [];
+  const { mount } = await open({ dictate: stubDictate(hooksLog) });
+  await openPanel(mount);
+  byAction(mount, 'dictate-start').listeners.click[0]();
+  await flush();
+  const hooks = hooksLog.find((entry) => typeof entry.onText === 'function');
+  assert.ok(hooks, 'dictation starts with text and end hooks');
+  hooks.onError('denied');
+  hooks.onEnd();
+  await flush();
+  assert.ok(mount.textContent.includes('Il microfono è bloccato'), 'the panel names the blocked microphone');
+  assert.ok(
+    mount.textContent.includes('oppure scrivi qui sotto'),
+    'the panel says how to go on: enable it or type',
+  );
+  assert.ok(!mount.textContent.includes('Dettato fermo'), 'no bare stopped message on a denied microphone');
+});
+
+test('8f1dbd7a3c5e: no microphone hardware says to type instead', async () => {
+  const hooksLog = [];
+  const { mount } = await open({ dictate: stubDictate(hooksLog) });
+  await openPanel(mount);
+  byAction(mount, 'dictate-start').listeners.click[0]();
+  await flush();
+  const hooks = hooksLog.find((entry) => typeof entry.onText === 'function');
+  assert.ok(hooks, 'dictation starts with text and end hooks');
+  hooks.onError('unavailable');
+  hooks.onEnd();
+  await flush();
+  assert.ok(
+    mount.textContent.includes('Nessun microfono disponibile: scrivi qui sotto.'),
+    'the panel names the missing microphone and the typed fallback',
+  );
+});
+
+test('8f1dbd7a3c5e: the privacy notice explains local and remote browser transcription', async () => {
+  const { mount } = await open({ dictate: stubDictate([]) });
+  await openPanel(mount);
+  assert.equal(
+    mount.querySelector('.bo-voice-privacy')?.textContent,
+    'Il browser trascrive l’audio sul dispositivo oppure può inviarlo a un servizio di trascrizione online.',
+  );
+});
+
+test('8f1dbd7a3c5e: a blocked recognition service offers typing without blaming the microphone', async () => {
+  let captured;
+  class FakeRecognition {
+    constructor() { captured = this; }
+    start() {}
+  }
+  const { mount } = await open({ recognition: FakeRecognition });
+  await openPanel(mount);
+  byAction(mount, 'dictate-start').listeners.click[0]();
+  captured.onerror({ error: 'service-not-allowed' });
+  captured.onend();
+  assert.equal(
+    mount.querySelector('.bo-voice-state')?.textContent,
+    'Il browser ha bloccato il servizio di dettatura: scrivi qui sotto.',
+  );
+  assert.equal(byAction(mount, 'dictate-start').textContent, 'Detta');
+});
+
+test('8f1dbd7a3c5e: device dictation maps recognition errors to denied and unavailable', () => {
+  const errors = [];
+  const ended = [];
+  let captured = null;
+  class FakeRecognition {
+    constructor() { captured = this; }
+    start() {}
+    stop() {}
+  }
+  const docNode = { defaultView: { SpeechRecognition: FakeRecognition, webkitSpeechRecognition: null } };
+  const handle = defaultDeviceDictate(docNode, {
+    onError: (kind) => errors.push(kind),
+    onEnd: () => ended.push(true),
+  });
+  assert.ok(handle && typeof handle.stop === 'function', 'recognition starts where the browser offers it');
+  captured.onerror({ error: 'not-allowed' });
+  captured.onerror({ error: 'audio-capture' });
+  captured.onerror({ error: 'no-speech' });
+  assert.deepEqual(errors, ['denied', 'unavailable'], 'only a refused or missing microphone reports a kind');
+  assert.deepEqual(ended, [true, true, true], 'every recognition error still ends the dictation');
+  handle.stop();
 });

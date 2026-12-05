@@ -252,6 +252,28 @@ test('26afd13657c5: dopo Salva la conferma sta sulla card modificata, non in cim
   assert.equal(mount.findAll('p').filter((node) => node.classList.contains('bo-agent-done')).length, 1);
 });
 
+test('26afd13657c5: dopo Salva la pagina scorre alla card e il fuoco va alla conferma (ritorno 2)', async () => {
+  // Riproduce il NON PASSA del verificatore 19/11 (ritorno 2): dopo Salva
+  // il form si chiudeva e la pagina restava scorsa in basso — la conferma
+  // restava fuori schermo, sopra. Rosso senza la cura (nessuno scroll,
+  // nessun fuoco), verde dopo.
+  const { doc, mount } = await focusedView();
+  button(mount, 'edit-agent').dispatch('click', {});
+  const panel = mount.querySelector(`div[data-edit="${MANO.sourceKey}"]`);
+  const name = panel.querySelector('input[name="agent-edit-name"]');
+  name.value = 'Manona';
+  name.dispatch('input', {});
+  panel.querySelector('button[data-action="save-agent-edit"]').dispatch('click', {});
+  await flush();
+  const card = mount.findAll('article')
+    .find((node) => node.getAttribute('data-agent') === MANO.sourceKey);
+  assert.ok(card, 'la card modificata c’è ancora');
+  const saved = card.querySelector('.bo-agent-done');
+  assert.ok(saved, 'la conferma sta dentro la card');
+  assert.equal(saved.__scrolledIntoView, true, 'la pagina è scorsa alla conferma');
+  assert.equal(doc.activeElement, saved, 'il fuoco va alla conferma');
+});
+
 test('7d169a3b1dd2: la Modifica rifiutata dal server resta in cima, senza segnare un campo', async () => {
   // Review #879 giro 2 P2: il rifiuto non eredita il marcatore di campo.
   const boom = Object.assign(new Error('down'), { status: 500 });
@@ -355,12 +377,17 @@ test('7d169a3b1dd2: Affida dice che l’incarico aspetta il motore, o che è spe
   assert.equal(posts(first.client, '/api/agents/assign').length, 1);
   assert.ok(first.mount.textContent.includes(AGENT_WAIT_ENGINE_DONE), 'aspetta il motore e parte da solo');
 
+  // Restyle 19/11 (ac104d4ff904): a paused card takes no incarico — no
+  // Affida, Riattiva is its main action and the card says why.
   const second = await paintedView({ agents: [{ ...plain, status: 'paused' }] });
   const paused = second.mount.querySelector(`article[data-agent="${MANO.sourceKey}"]`);
-  paused.querySelector(`input[name="talk-${MANO.sourceKey}"]`).value = 'ogni lunedì fai gli auguri';
-  paused.querySelector('form').dispatch('submit', {});
-  await flush();
-  assert.ok(second.mount.textContent.includes(AGENT_PAUSED_DONE), 'in pausa: l’incarico resta fermo');
+  assert.equal(paused.querySelector(`input[name="talk-${MANO.sourceKey}"]`), null, 'in pausa niente campo incarico');
+  assert.equal(paused.querySelector('form'), null, 'in pausa niente Affida');
+  assert.ok(paused.textContent.includes('In pausa: riattivalo per dargli un incarico.'));
+  const resume = paused.querySelector('button[data-action="retire-agent"]');
+  assert.equal(resume.textContent, 'Riattiva');
+  assert.ok(String(resume.getAttribute('class')).includes('ui-btn-primary'), 'Riattiva è l’azione principale');
+  assert.equal(posts(second.client, '/api/agents/assign').length, 0);
 });
 
 test('7d169a3b1dd2: al rientro la lista è subito quella buona, poi si rilegge', async () => {
