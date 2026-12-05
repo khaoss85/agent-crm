@@ -31,6 +31,7 @@ import {
   buildChannelInvite,
   oggiDateLine,
   renderOggi,
+  romeHour,
   romeDayKey,
   romeDayPhrase,
   romeDayKeyShift,
@@ -40,6 +41,7 @@ import {
   undoTriage,
 } from '../apps/admin/public/admin-oggi.js';
 import { renderDemoChrome } from '../apps/admin/public/admin-demo.js';
+import { createSyncView } from '../apps/admin/public/admin-sync.js';
 import {
   buildShellNav,
   createShellView,
@@ -67,9 +69,26 @@ test('greeting follows the hour, in Italian', () => {
   assert.equal(greetingForHour(12), 'Buon pomeriggio');
   assert.equal(greetingForHour(15), 'Buon pomeriggio');
   assert.equal(greetingForHour(18), 'Buonasera');
-  assert.equal(greetingForHour(23), 'Buonasera');
-  assert.equal(greetingForHour(0), 'Buonasera');
-  assert.equal(greetingForHour(4), 'Buonasera');
+  assert.equal(greetingForHour(21), 'Buonasera');
+  // backlog:acd136b3cd5d: the night reads «Buonanotte» (22–5), never
+  // «Buonasera» at 4 in the morning.
+  assert.equal(greetingForHour(22), 'Buonanotte');
+  assert.equal(greetingForHour(23), 'Buonanotte');
+  assert.equal(greetingForHour(0), 'Buonanotte');
+  assert.equal(greetingForHour(4), 'Buonanotte');
+  assert.equal(greetingForHour(undefined), 'Buongiorno');
+});
+
+test('romeHour reads Rome, never the device clock (backlog:acd136b3cd5d)', () => {
+  // Winter (UTC+1): 23:30Z in London is already past midnight in Rome.
+  assert.equal(romeHour(new Date('2026-01-15T23:30:00.000Z')), 0);
+  assert.equal(greetingForHour(romeHour(new Date('2026-01-15T23:30:00.000Z'))), 'Buonanotte');
+  // Summer (UTC+2): 20:30Z is 22:30 in Rome — night, though the UTC clock
+  // still reads evening.
+  assert.equal(romeHour(new Date('2026-07-15T20:30:00.000Z')), 22);
+  assert.equal(greetingForHour(romeHour(new Date('2026-07-15T10:00:00.000Z'))), 'Buon pomeriggio');
+  assert.equal(romeHour('not-a-date'), null);
+  assert.equal(romeHour(null), null);
 });
 
 test('date line is the real date, in Italian', () => {
@@ -571,7 +590,7 @@ test('57e3d1685e58: the chi line shows the contact address, never the user one',
     {},
     [{ subject: 'op-1', displayName: 'Marco Ferri', email: userMail }],
   );
-  assert.equal(named[0].who, 'Marco Ferri', 'team name reads only without a contact address');
+  assert.equal(named[0].who, 'Vuole la scheda con i prezzi del pacchetto.', 'a known team name never reads: the notes cue does');
 });
 
 test('57e3d1685e58: the chi line prefers the contact address over a known team name', () => {
@@ -591,6 +610,214 @@ test('57e3d1685e58: the chi line prefers the contact address over a known team n
     'ospite@esempio.it',
     'the contact email, never the known team name',
   );
+});
+
+test('57e3d1685e58: the chi line never shows the coach name', () => {
+  // OWNER_ANSWER 2026-11-19 15:3xZ on backlog:57e3d1685e58 (second Mac
+  // return): under the contact the screen read the coach name instead of
+  // the contact's own channel/email. The stored label here holds the
+  // contact name, with no address in it, so the line must fall back to
+  // the notes cue — or to nothing — and never to the roster name of the
+  // slot holder.
+  const roster = [{ subject: 'op-1', displayName: 'daniele pelleri', email: 'operatore@esempio.it' }];
+  const named = {
+    ...APPT_TODAY, id: 'appt-live-40b', teamMemberId: 'op-1',
+    subjectLabel: 'Prova verifica 40', notes: 'Vuole la scheda.',
+  };
+  assert.equal(
+    buildTodayAgenda([named], OGGI_NOW, {}, roster)[0].who,
+    'Vuole la scheda.',
+    'a contact name with no address: the notes cue, never the coach name',
+  );
+  const bare = { ...named, id: 'appt-live-40c', notes: '' };
+  assert.equal(
+    buildTodayAgenda([bare], OGGI_NOW, {}, roster)[0].who,
+    null,
+    'no address and no notes: nothing, never the coach name',
+  );
+});
+
+test('1a8f1bff2086: the chi line never shows the space owner email under a customer', () => {
+  // Production 13/11 (rilascio 34, spazio di test): under a customer name
+  // the agenda read the email of the space owner instead of customer data.
+  // The stored label can carry the organizer address while the title reads
+  // the customer profile name — the chi line must never read a roster
+  // address, and falls back to the notes cue, or to nothing.
+  const ownerMail = 'titolare@spazio-di-prova.it';
+  const roster = [{ subject: 'op-1', displayName: 'Titolare Spazio', email: ownerMail }];
+  const names = { 'lead:lead-1': 'Mario Rossi' };
+  const labelled = {
+    ...APPT_TODAY, id: 'appt-owner-label', teamMemberId: 'op-1',
+    subjectLabel: ownerMail, notes: '',
+  };
+  const agenda = buildTodayAgenda([labelled], OGGI_NOW, names, roster);
+  assert.equal(agenda[0].title, 'Mario Rossi', 'the title still reads the customer profile name');
+  assert.equal(agenda[0].who, null, 'an owner address in the label: nothing, never the owner email');
+  const cased = { ...labelled, id: 'appt-owner-case', subjectLabel: ownerMail.toUpperCase() };
+  assert.equal(
+    buildTodayAgenda([cased], OGGI_NOW, names, roster)[0].who,
+    null,
+    'the roster match is case-insensitive',
+  );
+  const fallback = { ...labelled, id: 'appt-owner-fallback', notes: 'Il cliente chiede il listino.' };
+  assert.equal(
+    buildTodayAgenda([fallback], OGGI_NOW, names, roster)[0].who,
+    'Il cliente chiede il listino.',
+    'with the owner address out, a customer notes cue still reads',
+  );
+  const noted = {
+    ...APPT_TODAY, id: 'appt-owner-notes', teamMemberId: 'op-1',
+    subjectLabel: 'Mario Rossi', notes: ownerMail,
+  };
+  const notedAgenda = buildTodayAgenda([noted], OGGI_NOW, names, roster);
+  assert.equal(notedAgenda[0].title, 'Mario Rossi');
+  assert.equal(notedAgenda[0].who, null, 'an owner address in the notes: nothing, never the owner email');
+  const mixed = {
+    ...APPT_TODAY, id: 'appt-owner-mixed', teamMemberId: 'op-1',
+    subjectLabel: 'Mario Rossi', notes: `Chiamare il cliente, ref ${ownerMail} per il rinnovo.`,
+  };
+  assert.equal(
+    buildTodayAgenda([mixed], OGGI_NOW, names, roster)[0].who,
+    null,
+    'a customer cue quoting a team address still reads nothing, never the owner email',
+  );
+});
+
+test('1a8f1bff2086: Oggi hides the owner email next to punctuation in notes', () => {
+  const ownerMail = 'titolare@spazio-di-prova.it';
+  const roster = [{ email: ownerMail }];
+  for (const address of [
+    ...['.', ',', ';', ':', '!', '?'].map((mark) => `${ownerMail}${mark}`),
+    `[${ownerMail}]`, `(${ownerMail})`, `{${ownerMail}}`,
+    `"${ownerMail}"`, `'${ownerMail}'`, `«${ownerMail}»`,
+  ]) {
+    const appointment = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${address}` };
+    assert.equal(buildTodayAgenda([appointment], OGGI_NOW, {}, roster)[0].who, null, address);
+  }
+  const clipped = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `${'Nota '.repeat(14)}${ownerMail}.` };
+  assert.equal(buildTodayAgenda([clipped], OGGI_NOW, {}, roster)[0].who, null);
+});
+
+test('1a8f1bff2086: Oggi hides the owner email inside a decorated appointment label', () => {
+  const ownerMail = 'titolare@spazio-di-prova.it';
+  const roster = [{ email: ownerMail }];
+  const names = { 'lead:lead-1': 'Mario Rossi' };
+  for (const subjectLabel of [
+    `Organizzatore: ${ownerMail}`, `mailto:${ownerMail}`,
+    `Titolare Spazio <${ownerMail.toUpperCase()}>`, `${ownerMail}.`,
+  ]) {
+    const appointment = { ...APPT_TODAY, subjectLabel, notes: 'Il cliente chiede il listino.' };
+    const [row] = buildTodayAgenda([appointment], OGGI_NOW, names, roster);
+    assert.equal(row.title, 'Mario Rossi');
+    assert.equal(row.who, appointment.notes, subjectLabel);
+  }
+});
+
+test('1a8f1bff2086: Oggi hides a roster mailbox with braces in its local part', () => {
+  const ownerMail = 'team{ore}@spazio.it';
+  const roster = [{ email: ownerMail }];
+  const appointment = {
+    ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${ownerMail}`,
+  };
+  assert.equal(buildTodayAgenda([appointment], OGGI_NOW, {}, roster)[0].who, null);
+  const labelled = { ...appointment, subjectLabel: `Organizzatore: {${ownerMail}}.`, notes: '' };
+  assert.equal(buildTodayAgenda([labelled], OGGI_NOW, {}, roster)[0].who, null);
+});
+
+test('1a8f1bff2086: Oggi keeps a customer mailbox with a brace before a roster suffix', () => {
+  const customerMail = 'team{ore@spazio.it';
+  const roster = [{ email: 'ore@spazio.it' }];
+  const appointment = { ...APPT_TODAY, subjectLabel: customerMail, notes: '' };
+  assert.equal(buildTodayAgenda([appointment], OGGI_NOW, {}, roster)[0].who, customerMail);
+  const noted = { ...appointment, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${customerMail}.` };
+  assert.equal(buildTodayAgenda([noted], OGGI_NOW, {}, roster)[0].who, noted.notes);
+});
+
+test('1a8f1bff2086: Oggi hides a quoted roster mailbox with a comma in its local part', () => {
+  const ownerMail = '"ops,dispatch"@spazio.it';
+  const roster = [{ email: ownerMail }];
+  const appointment = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${ownerMail}` };
+  assert.equal(buildTodayAgenda([appointment], OGGI_NOW, {}, roster)[0].who, null);
+  const labelled = { ...appointment, subjectLabel: `Organizzatore: <${ownerMail}>,`, notes: 'Chiede il listino.' };
+  assert.equal(buildTodayAgenda([labelled], OGGI_NOW, {}, roster)[0].who, labelled.notes);
+});
+
+test('1a8f1bff2086: Oggi hides a quoted roster mailbox enclosed by apostrophes or braces', () => {
+  const ownerMail = '"ops,dispatch"@spazio.it';
+  const roster = [{ email: ownerMail }];
+  const notes = 'Chiede il listino.';
+  const rows = [`'${ownerMail}'`, `{${ownerMail}}.`].flatMap((address) => [
+    { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${address}` },
+    { ...APPT_TODAY, subjectLabel: `Organizzatore: ${address}`, notes },
+  ]);
+  assert.deepEqual(rows.map((row) => buildTodayAgenda([row], OGGI_NOW, {}, roster)[0].who), [null, notes, null, notes]);
+  const customerMail = '"ops,dispatch"@spazio.it.example';
+  const customer = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a {${customerMail}}.` };
+  assert.equal(buildTodayAgenda([customer], OGGI_NOW, {}, roster)[0].who, customer.notes);
+});
+
+test('1a8f1bff2086: Oggi hides quoted roster mailboxes with punctuation inside closing wrappers', () => {
+  const ownerMail = '"ops,dispatch"@spazio.it';
+  const customerMail = '"ops,dispatch"@spazio.it.example';
+  const roster = [{ email: ownerMail }];
+  const customerNotes = 'Chiede il listino.';
+  const cases = [
+    [`'${ownerMail}.'`, `'${customerMail}.'`],
+    [`{${ownerMail}!?}`, `{${customerMail}!?}`],
+  ];
+  for (const [ownerAddress, customerAddress] of cases) {
+    const appointment = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${ownerAddress}` };
+    const labelled = { ...appointment, subjectLabel: `Organizzatore: ${ownerAddress}`, notes: customerNotes };
+    const customer = { ...appointment, notes: `Scrivere a ${customerAddress}` };
+    const rows = buildTodayAgenda([appointment, labelled, customer], OGGI_NOW, {}, roster);
+    assert.deepEqual(rows.map((row) => row.who), [null, customerNotes, customer.notes], ownerAddress);
+  }
+});
+
+test('1a8f1bff2086: Oggi hides the owner email with a comma inside apostrophes', () => {
+  const ownerMail = 'titolare@spazio.it';
+  const roster = [{ email: ownerMail }];
+  const appointment = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a '${ownerMail},' poi chiamare` };
+  assert.equal(buildTodayAgenda([appointment], OGGI_NOW, {}, roster)[0].who, null);
+  const customer = { ...appointment, notes: "Scrivere a 'o'titolare@spazio.it,' poi chiamare" };
+  assert.equal(buildTodayAgenda([customer], OGGI_NOW, {}, roster)[0].who, customer.notes);
+});
+
+test('1a8f1bff2086: a customer address that merely contains a team address as suffix still reads', () => {
+  // REVIEW_FINDINGS_BLOCK rev-agent-crm-1147-d5c9e2ebd66a P2: the roster
+  // match used substring, so a customer mailbox ending with a shorter team
+  // address was hidden. Both sources match whole addresses.
+  const roster = [{ subject: 'op-1', displayName: 'Team', email: 'ore@spazio.it' }];
+  const labelled = {
+    ...APPT_TODAY, id: 'appt-suffix-label', teamMemberId: 'op-1',
+    subjectLabel: 'tore@spazio.it', notes: '',
+  };
+  assert.equal(
+    buildTodayAgenda([labelled], OGGI_NOW, {}, roster)[0].who,
+    'tore@spazio.it',
+    'a longer customer mailbox is customer data, never hidden as a team address',
+  );
+  const shortRoster = [{ subject: 'op-1', displayName: 'Team', email: 'li@x.it' }];
+  const shortLabelled = {
+    ...APPT_TODAY, id: 'appt-suffix-label-2', teamMemberId: 'op-1',
+    subjectLabel: 'ali@x.it', notes: '',
+  };
+  assert.equal(
+    buildTodayAgenda([shortLabelled], OGGI_NOW, {}, shortRoster)[0].who,
+    'ali@x.it',
+    'same class: ali@x.it is not li@x.it',
+  );
+  const noted = {
+    ...APPT_TODAY, id: 'appt-suffix-notes', teamMemberId: 'op-1',
+    subjectLabel: 'Mario Rossi', notes: 'Scrivere a tore@spazio.it per il rinnovo.',
+  };
+  assert.equal(
+    buildTodayAgenda([noted], OGGI_NOW, {}, roster)[0].who,
+    'Scrivere a tore@spazio.it per il rinnovo.',
+    'a notes cue with only a non-team address still reads',
+  );
+  const apostrophe = { ...noted, notes: "Scrivere a d'ore@spazio.it." };
+  assert.equal(buildTodayAgenda([apostrophe], OGGI_NOW, {}, roster)[0].who, apostrophe.notes);
 });
 
 test('agenda rows link the scheda when it resolves, the calendar event otherwise', () => {
@@ -796,11 +1023,14 @@ test('advisor note renders verbatim, never with a doubled AI mark', () => {
   assert.ok(!notes[1].textContent.includes('✦'), 'a plain note gains no AI mark');
 });
 
-test('agenda rows carry the chi line from the team member or the notes', () => {
+test('agenda rows carry the chi line from the contact address or the notes, never the team member', () => {
   const withTeam = { ...APPT_TODAY, id: 'appt-team', teamMemberId: 'Marco' };
   const withNotesOnly = { ...APPT_TODAY, id: 'appt-notes' };
   const agenda = buildTodayAgenda([withTeam, withNotesOnly], OGGI_NOW);
-  assert.equal(agenda[0].who, 'Marco', 'team member as fallback without a contact address');
+  assert.ok(
+    agenda[0].who.includes('Vuole la scheda'),
+    'a stored team member never reads: the notes cue does',
+  );
   assert.ok(
     agenda[1].who.includes('Vuole la scheda'),
     'notes cue when no team member is stored',
@@ -821,7 +1051,7 @@ test('agenda rows carry the chi line from the team member or the notes', () => {
     },
   });
   const text = mount.textContent;
-  assert.ok(text.includes('Marco'), 'chi line paints under the appointment');
+  assert.ok(!text.includes('Marco'), 'no team member name paints under the appointment');
   assert.ok(text.includes('Vuole la scheda'), 'notes cue paints under the appointment');
 });
 
@@ -2533,6 +2763,131 @@ test('8763c6f1a9b0: advisor card, agenda and next-call card read one name for th
     assert.ok(prep.why.includes(`con ${want}.`), `${label}: advisor motive`);
     assert.ok(!`${prep.title} ${prep.why}`.includes('ospite da confermare'), `${label}: no stand-in beside a known name`);
   }
+});
+
+// Voce 07129a208435 (Oggi «0 di 9» contro Stato sync «2 di 11» sulla stessa
+// base): Oggi legge il countedChannel condiviso — una riga archiviata con
+// la grafia dell'adapter (gmail, google-calendar, messenger) conta come il
+// suo canale e non viene invitata, come già fa Stato sync.
+test('07129a208435: Oggi reads the shared countedChannel, alias spellings count as their channel', () => {
+  const connections = [
+    { channel: 'gmail', status: 'active' },
+    { channel: 'google-calendar', status: 'active' },
+    { channel: 'messenger', status: 'active' },
+  ];
+  const missing = missingLeadChannels(connections, null, null).map((entry) => entry.channel);
+  for (const channel of ['email', 'facebook']) {
+    assert.ok(!missing.includes(channel), `${channel}: linked under an alias spelling is not invited`);
+  }
+  const invite = buildChannelInvite({ connections, profile: null, adapters: null });
+  assert.equal(invite.connected, 3, 'the three alias rows count as connected');
+  assert.equal(invite.total, 9);
+  assert.ok(!invite.leads.includes('Email'), 'Email is not invited while gmail is linked');
+  assert.equal(countConnectedNine(connections, null), 3, 'the nine-count agrees on the same rows');
+});
+
+test('07129a208435: Oggi and Stato sync render the same count from the scoped activity', async () => {
+  const spaceId = 'a20bce15-611a-45fd-9078-ec21390fa765';
+  const connections = [
+    { connectionKey: 'mailbox:gmail', channel: 'gmail', status: 'active' },
+    { connectionKey: 'sms:provider', channel: 'sms', status: 'active' },
+    { connectionKey: 'telegram:provider', channel: 'telegram', status: 'pending' },
+  ];
+  const activity = { spaceId, connections, feed: [], needsFix: 0 };
+  const delayedActivity = Promise.withResolvers();
+  const reads = [];
+  const client = {
+    async request(path, options = {}) {
+      enforceAdminWriteGate(path, options);
+      reads.push(path);
+      if (path === '/api/schema') return { domains: { channels: {} } };
+      if (path === '/api/profile') return null;
+      if (path.startsWith('/api/connectors/activity?')) {
+        const query = new URL(path, 'http://localhost').searchParams;
+        assert.equal(query.get('spaceId'), spaceId);
+        return query.has('feedLimit') ? delayedActivity.promise : activity;
+      }
+      // The generic scoped records omit the synthetic mailbox and SMS
+      // that the activity surface actually returned for this space.
+      if (path.startsWith('/api/modules/channel-connection/records?')) return { items: [] };
+      if (path === '/api/oggi/commitments') return { open: [] };
+      return { items: [] };
+    },
+  };
+  const doc = createFakeDocument();
+  const oggi = createMount();
+  const sync = createMount();
+  const oggiRendered = createOggiView({ doc, mount: oggi, client, spaceId: () => spaceId, navigate() {} })
+    .render({ spaceName: 'Prova', now: OGGI_NOW });
+  const shownCount = (mount) => mount.textContent.match(/\d+ di \d+ collegati/u)?.[0];
+  try {
+    await settle(() => oggi.textContent.includes('Lettura dei canali in corso'));
+    assert.equal(shownCount(oggi), undefined, 'the first paint must not advertise a provisional count');
+  } finally {
+    delayedActivity.resolve(activity);
+    await oggiRendered;
+  }
+  await createSyncView({
+    doc, mount: sync, client,
+    storage: { getItem: () => spaceId, setItem() {}, removeItem() {} },
+    navigate() {}, toast() {},
+  }).render();
+
+  assert.equal(shownCount(sync), '2 di 11 collegati');
+  assert.equal(shownCount(oggi), shownCount(sync));
+  assert.equal(reads.filter((path) => path.startsWith('/api/connectors/activity?')).length, 2);
+  assert.ok(!oggi.querySelector('.bo-oggi-invite')?.textContent.includes('Email'));
+});
+
+test('07129a208435: Oggi labels the fallback when shared activity cannot be read', async () => {
+  const spaceId = 'a20bce15-611a-45fd-9078-ec21390fa765';
+  for (const loadActivity of [
+    () => { throw new Error('activity unavailable'); },
+    () => ({ spaceId }),
+    () => ({ spaceId: '7d8d731f-5476-4d7b-baca-77088b2a1851', connections: [{ channel: 'sms', status: 'active' }] }),
+  ]) {
+    const mount = createMount();
+    const client = {
+      async request(path, options = {}) {
+        enforceAdminWriteGate(path, options);
+        if (path === '/api/schema') return { domains: { channels: {} } };
+        if (path.startsWith('/api/connectors/activity?')) return loadActivity();
+        return { items: [] };
+      },
+    };
+    await createOggiView({ doc: createFakeDocument(), mount, client, spaceId: () => spaceId, navigate() {} })
+      .render({ spaceName: 'Prova', now: OGGI_NOW });
+    assert.match(mount.textContent, /0 di 9 collegati/u);
+    assert.match(mount.textContent, /Stato sync non disponibile/u);
+    assert.doesNotMatch(mount.textContent, /Lettura dei canali in corso/u);
+  }
+});
+
+test('07129a208435: Oggi keeps the fallback count when all local channels are connected', async () => {
+  const spaceId = 'a20bce15-611a-45fd-9078-ec21390fa765';
+  const connections = [
+    'whatsapp', 'instagram', 'messenger', 'tiktok', 'gmail', 'voice', 'site-form', 'google-calendar', 'stripe',
+  ].map((channel) => ({ channel, status: 'active' }));
+  const invite = buildChannelInvite({ connections });
+  assert.deepEqual(invite.leads, []);
+  assert.equal(invite.aside, null);
+
+  const mount = createMount();
+  const client = {
+    async request(path, options = {}) {
+      enforceAdminWriteGate(path, options);
+      if (path === '/api/schema') return { domains: { channels: {} } };
+      if (path.startsWith('/api/modules/channel-connection/records?')) return { items: connections };
+      if (path.startsWith('/api/connectors/activity?')) throw new Error('activity unavailable');
+      return { items: [] };
+    },
+  };
+  await createOggiView({ doc: createFakeDocument(), mount, client, spaceId: () => spaceId, navigate() {} })
+    .render({ spaceName: 'Prova', now: OGGI_NOW });
+
+  assert.match(mount.textContent, /9 di 9 collegati/u);
+  assert.match(mount.textContent, /Stato sync non disponibile. Il conteggio usa i collegamenti letti da Oggi[.]/u);
+  assert.doesNotMatch(mount.textContent, /Lettura dei canali in corso/u);
 });
 
 // Backlog 6d0df351: the pilot shape — the schema serves only WhatsApp and

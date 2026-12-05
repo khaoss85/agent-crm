@@ -428,6 +428,7 @@ export function createCustomerListView(deps) {
       data = await client.request(`/api/customer-data/customers?${queryString()}`);
     } catch (error) {
       if (token !== renderToken) return;
+      if (resetUnavailableFitSort(error)) return load();
       // A search the server could not answer in time (503 from the /bo
       // bridge timeout): say what happened and what to do, never a code.
       // Every failed read goes through humanReadError, the timeout too, so
@@ -471,6 +472,12 @@ export function createCustomerListView(deps) {
     }
   }
 
+  function resetUnavailableFitSort(error) {
+    if (state.sort !== 'fit' || error?.code !== 'CUSTOMER_FIT_SORT_UNAVAILABLE') return false;
+    Object.assign(state, { sort: 'recent', page: 1 });
+    return true;
+  }
+
   /** True when the server names read state on the rows (`unreadCount`). */
   const servesReadState = (answer) => Array.isArray(answer?.items)
     && answer.items.some((row) => Number.isFinite(Number(row?.unreadCount)) && row?.unreadCount !== null);
@@ -478,6 +485,11 @@ export function createCustomerListView(deps) {
   const unreadShape = (answer) => JSON.stringify((answer?.items ?? []).map((row) => [
     row?.id, row?.unreadCount ?? null, row?.lastContactAt ?? null,
   ]).concat((answer?.views ?? []).map((view) => [view?.id, view?.count ?? null])));
+
+  /** When fit is offered, the score and its reasons can change independently of messages. */
+  const fitShape = (answer) => answer?.columns?.some(({ id }) => id === 'punteggio')
+    ? JSON.stringify((answer.items ?? []).map(({ fit }) => fit ?? null))
+    : null;
 
   function armRefresh(token) {
     if (!servesReadState(data)) return;
@@ -499,12 +511,14 @@ export function createCustomerListView(deps) {
     const key = filterKey();
     try {
       next = await client.request(`/api/customer-data/customers?${queryString()}`);
-    } catch {
-      if (token === renderToken) armRefresh(token);
+    } catch (error) {
+      if (token !== renderToken) return;
+      if (resetUnavailableFitSort(error)) return load();
+      armRefresh(token);
       return;
     }
     if (token !== renderToken) return;
-    if (unreadShape(next) !== unreadShape(data)) {
+    if (unreadShape(next) !== unreadShape(data) || fitShape(next) !== fitShape(data)) {
       data = next;
       rememberViews(key);
       paint();
@@ -1215,6 +1229,20 @@ export function createCustomerListView(deps) {
         wrap.appendChild(source);
         return wrap;
       }
+      case 'punteggio': {
+        // Native disclosure makes the reasons readable by touch and keyboard.
+        if (row.fit?.available !== true) {
+          return el('span', 'bo-muted', row.fit?.reason ?? row.fit?.reasons?.[0] ?? 'non disponibile');
+        }
+        const details = el('details');
+        details.appendChild(el('summary', undefined, `✦ ${row.fit.value}`));
+        const reasons = el('ul');
+        for (const reason of row.fit.reasons ?? []) {
+          reasons.appendChild(el('li', undefined, reason));
+        }
+        details.appendChild(reasons);
+        return details;
+      }
       default: {
         // Custom fields (backlog:434cc39a): `campo:<key>` reads the row's
         // own customFields entry — a value every defined field carries, null
@@ -1315,7 +1343,7 @@ export function createCustomerListView(deps) {
       head.appendChild(who);
       card.appendChild(head);
       for (const column of visible) {
-        const line = el('p', 'bo-clienti-fact');
+        const line = el(column.id === 'punteggio' ? 'div' : 'p', 'bo-clienti-fact');
         line.setAttribute('data-column', column.id);
         line.appendChild(el('span', 'bo-clienti-label', `${column.label}: `));
         line.appendChild(cellFor(row, column.id));

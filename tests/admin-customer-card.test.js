@@ -1,6 +1,12 @@
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { forgetCachedProfile } from '../apps/admin/public/admin-profilo.js';
+
+// backlog:30f7ce51c87a: /api/profile is kept once per app start, but each
+// test paints with its own mocked answer, so the kept answer is dropped
+// before every test — otherwise one test's profile leaks into the next.
+beforeEach(() => { forgetCachedProfile(); });
 import {
   createCustomerCardView,
   detailsRefusalText,
@@ -8,6 +14,7 @@ import {
   mergeLinkedIdentities,
   observedDirections,
   offerStageTargets,
+  passageExpandedText,
   OPPORTUNITY_ALLOWED_TRANSITIONS as CARD_TRANSITIONS,
   NO_COMPANY_NAME,
   shownCompanyName,
@@ -597,6 +604,38 @@ test('a cancelled appointment reads in the cronologia as «Appuntamento annullat
 // backlog:0d68c387: a confirmed booking reads in the cronologia as its own
 // row («Appuntamento fissato · servizio · data»), with the listino name,
 // and the cancellation follows it.
+test('verifica Mac 20/11: la riga «Appuntamento fissato» dice anche il luogo (ece111d80305)', async () => {
+  const mount = await renderCard(stubClient({
+    services: [
+      { serviceKey: 'lezione-prova', name: 'Lezione di prova', priceCents: 1500, currency: 'EUR' },
+    ],
+    timeline: {
+      ...TIMELINE,
+      appointments: {
+        available: true,
+        count: 2,
+        truncated: false,
+        items: [
+          {
+            id: 'b0', status: 'booked', startsAt: '2099-11-12T10:00:00.000Z', endsAt: '2099-11-12T10:45:00.000Z',
+            serviceKey: 'lezione-prova', teamMemberId: 'coach-guido', priceCents: 1500, currency: 'EUR', notes: null,
+            location: 'Online', locationUrl: 'https://meet.esempio.invalid/prova',
+          },
+          {
+            id: 'b1', status: 'booked', startsAt: '2099-11-13T10:00:00.000Z', endsAt: '2099-11-13T10:45:00.000Z',
+            serviceKey: 'lezione-prova', teamMemberId: 'coach-guido', priceCents: 1500, currency: 'EUR', notes: null,
+          },
+        ],
+      },
+    },
+  }));
+  const booked = mount.findAll('div').filter((node) => (node.getAttribute('class') ?? '').split(' ').includes('bo-scheda-entry-booked'));
+  assert.ok(booked.some((node) => node.textContent.includes('Appuntamento fissato · Lezione di prova · 12 nov') && node.textContent.includes('· Online')),
+    'the row with a place names it');
+  assert.ok(booked.some((node) => node.textContent.includes('13 nov') && !node.textContent.includes('Online')),
+    'a row without a place adds nothing');
+});
+
 test('a confirmed booking reads in the cronologia as «Appuntamento fissato», before its cancellation', async () => {
   const mount = await renderCard(stubClient({
     services: [
@@ -916,6 +955,38 @@ test('d77f434ba40c: with past bookings only the vista names the program, with a 
   await Promise.resolve();
 });
 
+// backlog:f2e52f14: the recap counts right — «+ 1 appuntamento successivo»,
+// not «+ 1 appuntamenti successivi».
+test('f2e52f14: the recap vista counts the remaining appointments with the right singular', async () => {
+  const upcoming = (count) => ({
+    ...TIMELINE,
+    appointments: {
+      available: true,
+      count,
+      truncated: false,
+      items: Array.from({ length: count }, (_, index) => ({
+        id: `next-${index}`, status: 'booked',
+        startsAt: `2099-11-${12 + index}T10:00:00.000Z`, endsAt: `2099-11-${12 + index}T10:45:00.000Z`,
+        serviceKey: 'pt-single', teamMemberId: 'coach-guido', priceCents: 4000, currency: 'EUR', notes: null,
+      })),
+    },
+  });
+  const openVista = async (count) => {
+    const mount = await renderCard(stubClient({ timeline: upcoming(count) }));
+    const vista = mount.findAll('button').find((node) => node.getAttribute('data-vista') === 'appuntamenti');
+    assert.ok(vista, 'the recap keeps its Appuntamenti vista');
+    vista.dispatch('click');
+    const recap = mount.findAll('div').find((node) => node.getAttribute('class') === 'bo-scheda-recap-body');
+    assert.ok(recap, 'the recap body paints the vista');
+    return recap.textContent;
+  };
+  const two = await openVista(2);
+  assert.ok(two.includes('+ 1 appuntamento successivo'), `one left reads singular: ${two}`);
+  assert.ok(!two.includes('successivi'), `no plural with one left: ${two}`);
+  const three = await openVista(3);
+  assert.ok(three.includes('+ 2 appuntamenti successivi'), `two left read plural: ${three}`);
+});
+
 // backlog:d77f434ba40c, review Codex #1057 (P2): with a channel filter
 // active the «Vedi in cronologia» link resets to Tutti first — otherwise
 // the destination still hides the past bookings the vista advertises.
@@ -1050,6 +1121,7 @@ test('the channel filter narrows the timeline to one channel', async () => {
 test('a hub the server does not compose renders an honest error, never blank', async () => {
   const mount = await renderCard(stubClient({ failHub: true }));
   assert.ok(mount.textContent.includes('Scheda non disponibile'));
+  assert.ok(mount.findAll('button').some((node) => node.getAttribute('data-action') === 'scheda-retry'));
 });
 
 test('voce 908f2eb9bbfb: with the profile in error the scheda keeps name, timeline and other sections, with the error on every profile section', async () => {
@@ -1513,7 +1585,8 @@ test('1a066ddfe42a: la scheda senza dati e con inglese/API grezza resta tutta it
   }));
   const text = mount.textContent;
   assertCustomerItalian(text, 'bare card');
-  assert.ok(text.includes('Nessun telefono collegato'), 'empty phone reads as plain Italian');
+  assert.ok(!mount.findAll('p').some((node) => node.getAttribute('class') === 'bo-scheda-fact'
+    && node.textContent.startsWith('Telefono')), 'the empty phone row is hidden');
   // Voce 2f2d22f2: «Offerta» also names a quick-action tile now — the block
   // is the offer section (its h4), not the whole text.
   assert.equal(mount.findAll('h4').filter((node) => node.textContent === 'Offerta').length, 0,
@@ -1692,12 +1765,12 @@ test('59def6cb805d: an empty timeline reads the exact prototype empty state (C27
     },
   }));
   const text = mount.textContent;
-  // backlog:82235e46e3e9: the field below writes a note, not a message —
-  // the empty state names «Scrivi» for messages and the note below.
+  // backlog:06457e5c9717: the field below writes a note, not a message —
+  // the empty state names no button and no «qui sotto».
   assert.ok(text.includes('Ancora nessun contatto'), 'the empty title is exact');
-  assert.ok(text.includes('Scrivigli con «WhatsApp» o «Email», oppure aggiungi una nota qui sotto.'),
+  assert.ok(text.includes('Le conversazioni e le note del cliente compariranno qui.'),
     'the empty hint is exact');
-  assert.ok(!text.includes('primo messaggio qui sotto'), 'never a message «qui sotto»: below is the note');
+  assert.ok(!text.includes('qui sotto'), 'never «qui sotto» and never a named button');
   assert.ok(!text.includes('nessun passaggio'), 'no technical empty sentence remains');
 });
 
@@ -3877,6 +3950,12 @@ test('434cc39a: an edit rewrites the single row and re-reads', async () => {
   save.dispatch('click');
   await flush();
   assert.deepEqual(saved, { resource: 'contact', id: 'c1', key: 'amico', value: 'sì' }, 'one governed value write');
+  // Verifica Mac 20/11 07:29Z: after Salva the editor closes — the repaint
+  // must not bring it back as a draft.
+  assert.equal(mount.findAll('button').find((node) => node.getAttribute('data-action') === 'save-field-value'), undefined,
+    'the edit form is gone after Salva');
+  assert.ok(mount.findAll('button').find((node) => node.getAttribute('data-action') === 'edit-field:amico'),
+    'the field reads as a value again');
 });
 
 test('434cc39a: + Aggiungi campo defines a space field from the scheda', async () => {
@@ -4042,6 +4121,30 @@ test('message text reads cleanly and a long one folds behind «Mostra tutto»', 
   more.dispatch('click');
   assert.equal(body.getAttribute('data-folded'), 'false');
   assert.equal(more.textContent, 'Mostra meno');
+});
+
+// Voce 0c24dc5b88b2: an expanded mail kept only the body and lost its
+// subject (live 18/11, Lia Marroni, mail del 14/11 «Certificato medico per
+// la prova (Prova E2E)»). The open mail reads subject and body.
+test('an expanded mail keeps its subject above the full body', async () => {
+  const subject = 'Certificato medico per la prova (Prova E2E)';
+  const bodyText = `Buongiorno, in allegato il certificato medico per la prova. ${'Resto del referto. '.repeat(20)}`;
+  const items = [{ entry: 'message', id: 'mail1', channel: 'email', direction: 'inbound', sync: 'received', subject, body: bodyText, remoteHandle: 'lia.marroni@esempio.it', occurredAt: '2026-11-14T10:00:00.000Z' }];
+  const mount = await renderCard(stubClient({ timeline: { ...TIMELINE, entries: { available: true, count: 1, truncated: false, items } } }));
+  const body = mount.findAll('p').find((node) => node.getAttribute('class') === 'bo-scheda-entry-body');
+  assert.ok(body.textContent.includes(subject), 'the closed line names the subject');
+  const more = mount.findAll('button').find((node) => node.getAttribute('data-action') === 'entry-expand');
+  assert.ok(more, 'a long mail folds behind «Mostra tutto»');
+  assert.equal(more.textContent, 'Mostra tutto');
+  more.dispatch('click');
+  assert.equal(body.getAttribute('data-folded'), 'false');
+  assert.ok(body.textContent.includes(subject), 'the open mail keeps the subject');
+  assert.ok(body.textContent.includes('Resto del referto.'), 'the open mail reads the full body');
+  assert.equal(body.textContent, passageExpandedText(items[0]), 'the open mail reads the expanded passage');
+  more.dispatch('click');
+  assert.equal(body.getAttribute('data-folded'), 'true');
+  assert.equal(more.textContent, 'Mostra tutto');
+  assert.ok(body.textContent.includes(subject), 'folding back keeps the subject line');
 });
 
 test('Annulla on Dettagli restores the card in place, without re-reading the scheda', async () => {
@@ -5726,13 +5829,169 @@ test('backlog:1e07362849db: the scheda labels whose figure it shows when quote t
       quotes: { available: true, count: 0, countIsComplete: true, truncated: false, items: [] },
       opportunities: {
         available: true, count: 1, countIsComplete: true, truncated: false,
-        items: [{ id: 'o1', status: 'open', name: 'Pacchetto 10 ingressi', amountCents: 100, currency: 'EUR' }],
+        items: [{ id: 'o1', stage: 'proposta', status: 'open', name: 'Pacchetto 10 ingressi', amountCents: 100, currency: 'EUR' }],
       },
     },
   }));
   const offerNote = offer.findAll('p').find((node) => node.getAttribute('class') === 'bo-scheda-offer-amount-note');
   assert.ok(offerNote, 'the offer value paints labelled too');
   assert.equal(offerNote.textContent, 'valore dell’offerta');
+});
+
+test('backlog:d4270d5efebe: a quote line also paints the linked offer value the Clienti list shows', async () => {
+  const mount = await renderCard(stubClient({
+    profile: {
+      ...PROFILE,
+      quotes: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{
+          id: 'q1', status: 'draft', name: 'Preventivo prova',
+          opportunityId: 'o1', opportunityName: 'Offerta prova',
+          amountCents: 1500, currency: 'EUR',
+        }],
+      },
+      opportunities: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{ id: 'o1', stage: 'proposal', status: 'open', name: 'Offerta prova', amountCents: 100, currency: 'EUR' }],
+      },
+    },
+  }));
+  const amounts = mount.findAll('p')
+    .filter((node) => node.getAttribute('class') === 'bo-scheda-offer-amount')
+    .map((node) => node.textContent);
+  assert.deepEqual(amounts, ['15 €', '1 €'], 'quote total first, then the linked offer value the list shows');
+  const notes = mount.findAll('p')
+    .filter((node) => node.getAttribute('class') === 'bo-scheda-offer-amount-note')
+    .map((node) => node.textContent);
+  assert.deepEqual(notes, ['preventivo in bozza', 'valore dell’offerta'], 'each figure carries its own label');
+});
+
+test('backlog:d4270d5efebe: an equal quote paints its figure once, never duplicated', async () => {
+  const mount = await renderCard(stubClient({
+    profile: {
+      ...PROFILE,
+      quotes: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{
+          id: 'q1', status: 'sent', name: 'Preventivo prova',
+          opportunityId: 'o1', opportunityName: 'Offerta prova',
+          amountCents: 100, currency: 'EUR',
+        }],
+      },
+      opportunities: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{ id: 'o1', stage: 'proposal', status: 'proposal', name: 'Offerta prova', amountCents: 100, currency: 'EUR' }],
+      },
+    },
+  }));
+  const amounts = mount.findAll('p')
+    .filter((node) => node.getAttribute('class') === 'bo-scheda-offer-amount')
+    .map((node) => node.textContent);
+  assert.deepEqual(amounts, ['1 €'], 'one figure when quote and offer agree');
+});
+
+test('backlog:d4270d5efebe review #1142 P1: a won linked offer paints once, never as the list figure', async () => {
+  const mount = await renderCard(stubClient({
+    profile: {
+      ...PROFILE,
+      quotes: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{
+          id: 'q1', status: 'sent', name: 'Preventivo prova',
+          opportunityId: 'o1', opportunityName: 'Offerta prova',
+          amountCents: 1500, currency: 'EUR',
+        }],
+      },
+      opportunities: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{ id: 'o1', stage: 'won', status: 'won', name: 'Offerta prova', amountCents: 100, currency: 'EUR' }],
+      },
+    },
+  }));
+  const amounts = mount.findAll('p')
+    .filter((node) => node.getAttribute('class') === 'bo-scheda-offer-amount')
+    .map((node) => node.textContent);
+  assert.deepEqual(amounts, ['15 €'], 'the won figure is out of the list total, so the scheda paints only the quote');
+});
+
+test('backlog:d4270d5efebe review #1142 P1: a lost linked offer paints once, never as the list figure', async () => {
+  const mount = await renderCard(stubClient({
+    profile: {
+      ...PROFILE,
+      quotes: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{
+          id: 'q1', status: 'sent', name: 'Preventivo prova',
+          opportunityId: 'o1', opportunityName: 'Offerta prova',
+          amountCents: 1500, currency: 'EUR',
+        }],
+      },
+      opportunities: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{ id: 'o1', stage: 'lost', status: 'lost', name: 'Offerta prova', amountCents: 100, currency: 'EUR' }],
+      },
+    },
+  }));
+  const amounts = mount.findAll('p')
+    .filter((node) => node.getAttribute('class') === 'bo-scheda-offer-amount')
+    .map((node) => node.textContent);
+  assert.deepEqual(amounts, ['15 €'], 'the lost figure is out of the list total, so the scheda paints only the quote');
+});
+
+test('backlog:d4270d5efebe review #1142 P1: a pipeline-closed linked offer paints once', async () => {
+  const mount = await renderCard(stubClient({
+    profile: {
+      ...PROFILE,
+      quotes: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{
+          id: 'q1', status: 'sent', name: 'Preventivo prova',
+          opportunityId: 'o1', opportunityName: 'Offerta prova',
+          amountCents: 1500, currency: 'EUR',
+        }],
+      },
+      opportunities: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{
+          id: 'o1', stage: 'won', status: 'won', name: 'Offerta prova',
+          pipelineKey: 'accordo-sales', pipelineStage: 'pagato', amountCents: 100, currency: 'EUR',
+        }],
+      },
+    },
+    schema: { pipelineContract: 1, pipelines: [accordoSalesPipeline] },
+  }));
+  const amounts = mount.findAll('p')
+    .filter((node) => node.getAttribute('class') === 'bo-scheda-offer-amount')
+    .map((node) => node.textContent);
+  assert.deepEqual(amounts, ['15 €'], 'a pagato linked offer is won, so the scheda paints only the quote');
+});
+
+test('backlog:d4270d5efebe review #1142 P1: a pipeline-open linked offer still paints beside the quote', async () => {
+  const mount = await renderCard(stubClient({
+    profile: {
+      ...PROFILE,
+      quotes: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{
+          id: 'q1', status: 'draft', name: 'Preventivo prova',
+          opportunityId: 'o1', opportunityName: 'Offerta prova',
+          amountCents: 1500, currency: 'EUR',
+        }],
+      },
+      opportunities: {
+        available: true, count: 1, countIsComplete: true, truncated: false,
+        items: [{
+          id: 'o1', stage: 'proposal', status: 'proposal', name: 'Offerta prova',
+          pipelineKey: 'accordo-sales', pipelineStage: 'proposta', amountCents: 100, currency: 'EUR',
+        }],
+      },
+    },
+    schema: { pipelineContract: 1, pipelines: [accordoSalesPipeline] },
+  }));
+  const amounts = mount.findAll('p')
+    .filter((node) => node.getAttribute('class') === 'bo-scheda-offer-amount')
+    .map((node) => node.textContent);
+  assert.deepEqual(amounts, ['15 €', '1 €'], 'an open pipeline row keeps the linked figure');
 });
 
 test('backlog:c51dca86dc66: the next appointment reads the contact name like Oggi, then day and hours (C26)', async () => {
@@ -5752,6 +6011,19 @@ test('backlog:c51dca86dc66 review P2: the appointment title keeps the member whe
   assert.ok(card, 'the appointment card paints');
   const title = card.findAll('p').find((node) => node.getAttribute('class') === 'bo-scheda-appt-title');
   assert.equal(title.textContent, 'PT single · con Coach Guido', 'the member suffix survives without a readable contact name');
+});
+
+// backlog:c51dca86dc66 verifier-back (ritorno 1, 18/11): the report read the
+// team member's name where the contact's belongs — the title named the user
+// holding the slot instead of the customer. Repro: red on the code before
+// the cure (member-only title), green after (contact named like Oggi).
+test('repro:c51dca86dc66: the next appointment title names the contact, not the member', async () => {
+  const mount = await renderCard(stubClient({ card: { ...CARD, name: 'Lia Marroni' } }));
+  const card = mount.findAll('section').find((node) => String(node.getAttribute('class') ?? '').includes('bo-scheda-card-appt'));
+  assert.ok(card, 'the appointment card paints');
+  const title = card.findAll('p').find((node) => node.getAttribute('class') === 'bo-scheda-appt-title');
+  assert.ok(title.textContent.includes('per Lia Marroni'), `the contact reads in the title, got: ${title.textContent}`);
+  assert.ok(!title.textContent.endsWith('con Coach Guido'), 'the member name never stands where the contact belongs');
 });
 
 test('backlog:c51dca86dc66 review giro 3: the appointment title reads «per» the contact when the member id is unreadable (C26)', async () => {
@@ -7136,4 +7408,36 @@ test('a5fb07706bff verifier-back: la stessa casella con nome visualizzato unisce
     ?.findAll('span').find((node) => node.getAttribute('class') === 'bo-scheda-identity-sync')?.textContent ?? null;
   assert.equal(syncOf('gmail'), '↔ in entrata e in uscita', 'same mailbox with display name unions on gmail row');
   assert.equal(syncOf('email'), '↔ in entrata e in uscita', 'same mailbox with display name unions on email row');
+});
+
+// backlog:df364d3027e5: a future booking that was cancelled never reads as
+// fixed — no green «Appuntamento fissato» check for a slot that will not
+// happen; the cronologia keeps the «Appuntamento annullato» row instead.
+test('df364d3027e5: a future cancelled booking shows no fissato check, only the annullato row', async () => {
+  const mount = await renderCard(stubClient({
+    services: [
+      { serviceKey: 'lezione-prova', name: 'Lezione di prova', priceCents: 1500, currency: 'EUR' },
+    ],
+    timeline: {
+      ...TIMELINE,
+      appointments: {
+        available: true,
+        count: 1,
+        truncated: false,
+        items: [
+          {
+            id: 'b9', status: 'cancelled', startsAt: '2099-11-20T10:00:00.000Z', endsAt: '2099-11-20T10:45:00.000Z',
+            serviceKey: 'lezione-prova', teamMemberId: 'coach-guido', priceCents: 1500, currency: 'EUR', notes: null,
+            cancelReason: 'Il cliente ha disdetto', decidedAt: '2026-11-18T15:00:00.000Z',
+          },
+        ],
+      },
+    },
+  }));
+  const booked = mount.findAll('div').filter((node) => (node.getAttribute('class') ?? '').split(' ').includes('bo-scheda-entry-booked'));
+  assert.equal(booked.length, 0, 'no green fissato check for a future slot that was cancelled');
+  const cancelled = mount.findAll('div').filter((node) => (node.getAttribute('class') ?? '').split(' ').includes('bo-scheda-entry-cancelled'));
+  assert.equal(cancelled.length, 1, 'the cancellation row stays');
+  assert.ok(cancelled[0].textContent.includes('Appuntamento annullato · Lezione di prova ·'), cancelled[0].textContent);
+  assert.ok(!mount.textContent.includes('Appuntamento fissato'), 'no fixed row at all for the cancelled future');
 });

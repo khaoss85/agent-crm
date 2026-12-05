@@ -1,6 +1,6 @@
 // @ts-check
 
-import { AppError, ValidationError, normalizeActor } from '../../core/index.js';
+import { AppError, ValidationError, findStage, isOpenOfferStage, normalizeActor } from '../../core/index.js';
 import { serializeCorrespondents, teamCorrespondents } from '../../core/sender-kind.js';
 import { createBulkRunner } from './bulk.js';
 import { createCleanupProposals } from './cleanup.js';
@@ -12,13 +12,20 @@ import {
   CUSTOMER_SCAN_LIMIT, CUSTOMER_SEARCH_COMPANY_RESERVE, CUSTOMER_SEARCH_SCAN_LIMIT,
   CUSTOMER_SORTS, CUSTOMER_VIEWS, PHONE_BEARING_SYSTEMS, PHONE_SEARCH_MIN_DIGITS,
   applyCustomerListQuery, awaitingReplyFor, channelWordsIn, filterCustomerRows,
-  matchesSearch, parseCustomerListQuery, phoneDigitsOf, searchMatchFields, searchNeedle, shapeCustomerRow,
+  isDeletedCustomerRow,
+  matchesSearch, normalizeCustomerFit, parseCustomerListQuery, phoneDigitsOf, searchMatchFields, searchNeedle, shapeCustomerRow,
 } from './customers.js';
 import { createCustomerDataExport } from './export.js';
 import { IMPORT_MAPPING, REASON, mappingFingerprint, resolveBatch } from './import.js';
 import { detectIssues } from './quality.js';
 import { belongsToCustomer, canonicalClusterFor, coalescedProfileFor } from './profile.js';
 import { createPolicyReader, createSubjectForRow, isNoCompany, isWinnerConflict, normalizeChannelHandle, recordCandidatePairs, recordExternalIdentityRow } from './sender.js';
+// backlog:e80c6aee42c5 — the contact-fit scorer arrives as the `fitScorer`
+// option (a plain function like `interactions`), never through an import:
+// a domain package reaches another only through requires plus capability
+// (AGENTS.md rule 9), so the intelligence-owned rule is handed over at
+// composition and an absent scorer reads unavailable instead of breaking
+// the load of this module.
 import {
   deciding, optional, orderedPair, resolvedNames, subjectFields, subjectKey, trusted,
 } from './store.js';
@@ -57,7 +64,7 @@ const SUBJECT_PHONE_RUN_ID = 'subject-phone';
  * voce by the owner: this PR keeps only the read of observed identities.
  */
 
-export function createCustomerDataOperations({ database, modules, events, config, core, policy, names, followUpProvider = null, interactions = null }) {
+export function createCustomerDataOperations({ database, modules, events, config, core, policy, names, followUpProvider = null, interactions = null, fitScorer = null, pipelines = null }) {
   if (!database || !modules || !events) {
     throw new ValidationError('customer-data operations need database, modules and events');
   }
@@ -387,7 +394,7 @@ export function createCustomerDataOperations({ database, modules, events, config
      * @param {any} request
      */
     async listCustomerRecords(request) {
-      return listCustomerRecords({ modules, core, names, interactions }, request);
+      return listCustomerRecords({ modules, core, names, interactions, fitScorer, pipelines }, request);
     },
 
     /**
@@ -523,8 +530,15 @@ export function createCustomerDataOperations({ database, modules, events, config
       const receipt = await createCleanupProposals({
         database, modules, policy, names, followUpProvider,
       }).proposeDataCleanup(request);
+      // The proof a worker log line quotes (backlog:088b639d96a2): when the
+      // scan ran, on how many records, with how many proposals. The space id
+      // and the log line itself belong to the caller (the pilot worker).
       events.emit?.('customer-data.cleanup.proposed', {
-        complete: receipt.complete, counts: receipt.counts,
+        operation: receipt.operation,
+        at: receipt.at,
+        complete: receipt.complete,
+        scope: receipt.scope,
+        counts: receipt.counts,
       });
       return receipt;
     },
@@ -822,7 +836,7 @@ function summarizeSectionRows(read, rows) {
  *   unavailable with its reason — never an empty claim).
  * Writes nothing.
  */
-export async function listCustomerRecords({ modules, core, names, interactions = null }, request) {
+export async function listCustomerRecords({ modules, core, names, interactions = null, fitScorer = null, pipelines = null }, request) {
   void core;
   const query = parseCustomerListQuery(request);
   const contactsSvc = optional(modules, 'contact');
@@ -833,9 +847,76 @@ export async function listCustomerRecords({ modules, core, names, interactions =
   if (!companiesSvc || typeof companiesSvc.list !== 'function') {
     throw new AppError('the customer list needs the host company records', { code: 'CUSTOMER_LIST_UNAVAILABLE', status: 409 });
   }
-  let contacts = await contactsSvc.list({ limit: CUSTOMER_SCAN_LIMIT });
+  // Voce 91c92940274c: la vista «Archiviati» legge solo gli archiviati
+  // (mai gli eliminati); le altre viste non li vedono mai.
+  // backlog:4eec2e48 (B2, 25/11: la linguetta «Archiviati 0» con due
+  // contatti archiviati): le linguette si contano sulle righe della
+  // scansione, che fuori dalla vista «Archiviati» escludeva gli archiviati
+  // — il conteggio leggeva sempre 0. La scansione li include sempre
+  // (seconda lettura limitata, mai gli eliminati); il filtro di riga li
+  // tiene fuori dalle altre viste e pagine come prima.
+  const wantArchived = query.view?.filters?.archiviati === true;
+  // backlog:4eec2e48 (review #1161 P2 su c50be6af): la vista «Archiviati»
+  // non dipende mai dalla lettura degli attivi — main non la emetteva per
+  // quella vista. La lettura è protetta come quella dei soli archiviati
+  // (causa nel log come gli altri percorsi 5xx che AGENTS.md richiede);
+  // solo la vista che la partizione serve rifiuta, l'altra la ignora.
+  let activeContacts = [];
+  let activeContactsError = null;
+  try {
+    activeContacts = await contactsSvc.list({ limit: CUSTOMER_SCAN_LIMIT });
+  } catch (error) {
+    activeContactsError = error;
+    console.error(
+      `[accordo] customer active contacts unreadable: ${error?.name ?? 'Error'} ${error?.code ?? ''} (space ${(query.spaceId ?? 'unknown')})`.trim(),
+    );
+  }
+  if (!wantArchived && activeContactsError !== null) throw activeContactsError;
+  // backlog:4eec2e48 (review #1161 P2): la lettura dei soli archiviati serve
+  // solo alla vista «Archiviati» e alla sua linguetta — un suo guasto non
+  // deve mai rompere le pagine che non ne hanno bisogno. Si degrada con la
+  // causa nel log (nome, codice, spazio) come gli altri percorsi 5xx che
+  // AGENTS.md richiede; solo la vista «Archiviati» rifiuta con un codice.
+  let archivedContacts = [];
+  let archivedContactsError = null;
+  try {
+    archivedContacts = await contactsSvc.list({
+      limit: CUSTOMER_SCAN_LIMIT, includeArchived: true, archivedOnly: true,
+    });
+  } catch (error) {
+    archivedContactsError = error;
+    console.error(
+      `[accordo] customer archived contacts unreadable: ${error?.name ?? 'Error'} ${error?.code ?? ''} (space ${(query.spaceId ?? 'unknown')})`.trim(),
+    );
+  }
+  if (wantArchived && archivedContactsError !== null) {
+    throw new AppError('the archiviati view needs the archived records, which are not readable here', { code: 'CUSTOMER_LIST_UNAVAILABLE', status: 409 });
+  }
+  // Le due letture chiedono predicati disgiunti (stesso tetto), ma un
+  // servizio che ignorasse archivedOnly tornerebbe le stesse righe due
+  // volte: l'unione deduplica per id (vince l'attivo) così le linguette
+  // non contano mai un contatto due volte.
+  const seenContactIds = new Set();
+  let contacts = [...activeContacts, ...archivedContacts].filter((contact) => {
+    const id = contact?.id;
+    if (typeof id !== 'string' || id === '' || seenContactIds.has(id)) return false;
+    seenContactIds.add(id);
+    return true;
+  });
   let companies = await companiesSvc.list({ limit: CUSTOMER_SCAN_LIMIT });
-  const complete = contacts.length < CUSTOMER_SCAN_LIMIT && companies.length < CUSTOMER_SCAN_LIMIT;
+  // backlog:4eec2e48 (review #1161 P1): la completezza è per partizione —
+  // un troncamento nella partizione che la vista risposta non mostra non
+  // avvelena la sua esattezza (totalIsExact, linguette, scansione di
+  // ricerca). Le aziende sono condivise: se mancano loro, mancano a tutti.
+  const activeComplete = activeContactsError === null
+    && activeContacts.length < CUSTOMER_SCAN_LIMIT
+    && companies.length < CUSTOMER_SCAN_LIMIT;
+  const archivedComplete = archivedContactsError === null
+    && archivedContacts.length < CUSTOMER_SCAN_LIMIT
+    && companies.length < CUSTOMER_SCAN_LIMIT;
+  // La vista risposta decide: «Archiviati» legge la sua partizione, tutte le
+  // altre solo gli attivi (filterCustomerRows li esclude sempre lì).
+  const complete = wantArchived ? archivedComplete : activeComplete;
   // backlog:d128847d21fc: the scan holds the newest records only, so a
   // search over a truncated scan could never find an older customer — a
   // space with hundreds of fresh contacts (a mailbox sync) hid «Prova …»
@@ -859,7 +940,11 @@ export async function listCustomerRecords({ modules, core, names, interactions =
   const needle = searchNeedle(query.q ?? '');
   if (!complete && needle.length > 0
     && typeof contactsSvc.scan === 'function' && typeof companiesSvc.scan === 'function') {
-    let scannedContactsAll = await contactsSvc.scan({ limit: CUSTOMER_SEARCH_SCAN_LIMIT - CUSTOMER_SEARCH_COMPANY_RESERVE });
+    // Voce 91c92940274c (review P1 su #1077, giro 2): la scansione di
+    // ricerca della vista «Archiviati» chiede solo archiviati (predicato in
+    // SQL), come la list sopra — senza archivedOnly gli attivi affamano la
+    // pagina oltre il tetto e gli archiviati vecchi non tornano mai.
+    let scannedContactsAll = await contactsSvc.scan({ limit: CUSTOMER_SEARCH_SCAN_LIMIT - CUSTOMER_SEARCH_COMPANY_RESERVE, ...(wantArchived ? { includeArchived: true, archivedOnly: true } : {}) });
     const scannedCompaniesAll = await companiesSvc.scan({
       limit: Math.max(
         CUSTOMER_SEARCH_COMPANY_RESERVE,
@@ -879,6 +964,7 @@ export async function listCustomerRecords({ modules, core, names, interactions =
           CUSTOMER_SEARCH_SCAN_LIMIT - CUSTOMER_SEARCH_COMPANY_RESERVE,
           CUSTOMER_SEARCH_SCAN_LIMIT - scannedCompaniesAll.length,
         ),
+        ...(wantArchived ? { includeArchived: true, archivedOnly: true } : {}),
       });
     }
     const phoneSubjects = await phoneIdentitySubjects({ modules, names }, needle, query.spaceId, query.q ?? '');
@@ -957,7 +1043,16 @@ export async function listCustomerRecords({ modules, core, names, interactions =
   const seenCompanies = new Set();
   for (const contact of contacts) {
     const company = (contact?.companyId && companyById.get(contact.companyId)) || null;
-    if (company) seenCompanies.add(company.id);
+    // backlog:4eec2e48 (review #1161 P1 su c50be6af + P1 su 9cdde55cc, stessa
+    // radice: l'unione delle partizioni trattata come una sola): la riga
+    // azienda-sola vive solo nelle viste non archiviate (filterCustomerRows
+    // scarta le righe archiviate lì e le tombstone ovunque), quindi solo un
+    // contatto che quelle viste mostrano — né archiviato né cancellato, gli
+    // stessi predicati del filtro di riga — nasconde la riga azienda-sola.
+    // Un archiviato (o una tombstone) non la nasconde più nelle viste attive.
+    if (company && !contact?.archivedAt && !isDeletedCustomerRow(contact)) {
+      seenCompanies.add(company.id);
+    }
     subjects.push({ contact, company });
   }
   for (const company of companies) {
@@ -1071,6 +1166,12 @@ export async function listCustomerRecords({ modules, core, names, interactions =
     // filter) run after every read resolves, as before.
     customDefs,
     customValues,
+    // backlog:e80c6aee42c5 — the Punteggio column: the space's sales
+    // playbook, read straight at its record module like the reads above
+    // (never through another package's code). Without the module, without a
+    // space, or when the read fails, every row below reads unavailable —
+    // the column stays out of the answer instead of scoring against nothing.
+    playbook,
   ] = await Promise.all([
     batched(names.identity),
     batched('opportunity', [
@@ -1087,8 +1188,8 @@ export async function listCustomerRecords({ modules, core, names, interactions =
       if (!service) return [];
       try {
         const rows = typeof service.listWhere === 'function'
-          ? await service.listWhere({ channel: 'email' })
-          : (await service.list({ limit: CUSTOMER_SCAN_LIMIT })).filter((row) => row?.channel === 'email');
+          ? await service.listWhere(query.spaceId ? { channel: 'email', spaceId: query.spaceId } : { channel: 'email' })
+          : (await service.list({ limit: CUSTOMER_SCAN_LIMIT })).filter((row) => row?.channel === 'email' && (!query.spaceId || row?.spaceId === query.spaceId));
         return rows.filter((row) => typeof row?.account === 'string' && row.account.includes('@')).map((row) => row.account);
       } catch (error) {
         // Degraded, never silent (review Muse #821): the cause, never data.
@@ -1180,6 +1281,21 @@ export async function listCustomerRecords({ modules, core, names, interactions =
       }));
       return { rows, failed };
     })(),
+    (async () => {
+      if (typeof fitScorer !== 'function' || !query.spaceId) return null;
+      const service = optional(modules, 'sales-playbook');
+      if (!service || typeof service.getBySpace !== 'function') return null;
+      try {
+        return await service.getBySpace(query.spaceId);
+      } catch (error) {
+        // Degraded, never silent: the rows below read unavailable, and the
+        // cause is logged with the space, never data (AGENTS.md).
+        console.error(
+          `[accordo] customer playbook unreadable: ${error?.name ?? 'Error'} ${error?.code ?? ''} (space ${(query.spaceId ?? 'unknown')})`.trim(),
+        );
+        return null;
+      }
+    })(),
   ]);
   const identitiesBySubject = new Map(subjectKeys.map((key) => [key, []]));
   for (const row of identities.rows) {
@@ -1251,6 +1367,47 @@ export async function listCustomerRecords({ modules, core, names, interactions =
     };
   })]));
 
+  // backlog:e80c6aee42c5 — one fit per customer, computed on read from the
+  // playbook above and never stored: a rewritten ideal customer re-scores
+  // every row on the next read with no button and no stale row. The scorer
+  // is the intelligence-owned pure function handed over at composition (or
+  // in tests); without it every row reads unavailable, never a zero that
+  // would read as «not a fit». A scorer throw reads unavailable too, never
+  // a verdict on the row.
+  const scorer = typeof fitScorer === 'function' ? fitScorer : null;
+  const fitBySubject = new Map(subjectKeys.map((key) => [key, null]));
+  for (const { contact, company } of subjects) {
+    const key = contact ? keyOf('contact', contact.id) : keyOf('company', company.id);
+    let fit = null;
+    if (scorer === null) {
+      fit = { available: false, value: null, reasons: ['il punteggio non è disponibile: lo scorer del cliente ideale non è composto'] };
+    } else if (typeof playbook?.idealCustomer !== 'string' || playbook.idealCustomer.trim() === '') {
+      fit = { reasons: ['il cliente ideale non è compilato: compila il playbook e il punteggio compare'] };
+    } else try {
+      fit = scorer({ contact, company }, playbook);
+    } catch (error) {
+      // A scorer throw is a bug in the new code, never a verdict on the row:
+      // the row reads unavailable, and the cause is logged with the space,
+      // never data (AGENTS.md review rules).
+      console.error(
+        `[accordo] contact-fit scorer threw: ${error?.name ?? 'Error'} (space ${(query.spaceId ?? 'unknown')})`.trim(),
+      );
+      fit = null;
+    }
+    fitBySubject.set(key, normalizeCustomerFit(fit));
+  }
+  // The column (and its sort) is answered only when at least one row scored:
+  // without a playbook, or with an ideal customer that carries no usable
+  // cue, the answer names no punteggio column instead of an empty one.
+  const fitAvailable = [...fitBySubject.values()].some((fit) => fit?.available === true);
+  // An explicit fit sort with no scored row refuses instead of silently
+  // answering name order (review agent-crm#987: the parse allows fit because
+  // it is a declared sort, so the operation owns the refusal, like the
+  // canale and derived-view 409s above).
+  if (query.sort === 'fit' && fitAvailable !== true) {
+    throw new AppError('the fit sort needs a playbook with a usable ideal customer: no row scored, so punteggio order is unavailable here', { code: 'CUSTOMER_FIT_SORT_UNAVAILABLE', status: 409 });
+  }
+
   // Review giro-7 on 826e377c (P1 head 3c77ca1): the observed half of CANALI
   // is only exact when both the message and the call scans are readable and
   // complete. A partial or unreadable scan must not feed an exact-looking
@@ -1304,6 +1461,13 @@ export async function listCustomerRecords({ modules, core, names, interactions =
   // 503): every table below is bucketed once by customer key, so each
   // subject gathers only its own candidates instead of scanning every
   // table once per subject. The deciding predicate is unchanged.
+  // backlog:1adf95307b31: the composed pipeline for opportunities, read
+  // once — the shared closed/won rule with Reporting resolves a row's
+  // pipeline stage through its type (Pagato is won). Null without a
+  // composed pipeline: the canonical stages decide.
+  const opportunityPipeline = typeof pipelines?.forModule === 'function'
+    ? pipelines.forModule('opportunity')
+    : null;
   const opportunityIndex = indexRowsByCustomer(opportunities.rows);
   const orderIndex = indexRowsByCustomer(evidenceReads.orders.rows);
   const contractIndex = indexRowsByCustomer(evidenceReads.contracts.rows);
@@ -1369,7 +1533,27 @@ export async function listCustomerRecords({ modules, core, names, interactions =
     // lost never count. A customer with only won offers (or no open offer at
     // all) reads «—», never «0 €». Mixed currencies never sum into one naked
     // number: each currency keeps its own subtotal with its own code.
-    const openOffers = myOffers.filter((row) => row?.stage !== 'won' && row?.stage !== 'lost');
+    // The open rule is the shared one with Reporting
+    // (packages/core/src/pipeline-registry.js): a row moved to Pagato keeps
+    // the canonical stage but names the paid pipeline stage, and Pagato is
+    // won — so a pipeline-stage row on the composed pipeline reads through
+    // its type, anything else through the canonical stage.
+    const openOffers = myOffers.filter((row) => {
+      const key = typeof row?.pipelineStage === 'string' && row.pipelineStage !== '' ? row.pipelineStage : null;
+      // Review giro 1 (agent-crm#1038, P2): a stage key belongs to the
+      // pipeline that defines it — only a row filed under the composed
+      // pipeline (pipelineKey names it) reads through its types, anything
+      // else through the canonical stage. A row with a pipeline stage but
+      // no pipeline key is not on any pipeline, so the canonical stage
+      // decides for it too.
+      const rowPipeline = typeof row?.pipelineKey === 'string' && row.pipelineKey !== '' ? row.pipelineKey : null;
+      if (key !== null && opportunityPipeline !== null
+        && rowPipeline === opportunityPipeline.name
+        && findStage(opportunityPipeline, key) !== null) {
+        return isOpenOfferStage(opportunityPipeline, key);
+      }
+      return isOpenOfferStage(null, row?.stage);
+    });
     const openValue = openOffers
       .reduce((sum, row) => sum + (Number(row?.valueCents ?? 0) || 0), 0);
     const totalsByCurrency = new Map();
@@ -1510,6 +1694,7 @@ export async function listCustomerRecords({ modules, core, names, interactions =
         value: typeof budgetSignal.excerpt === 'string' && budgetSignal.excerpt !== '' ? budgetSignal.excerpt : null,
         source: { resource, id },
       }]]),
+      fitBySubject: new Map([[key, fitBySubject.get(key) ?? null]]),
       customFieldsBySubject: new Map([[key, customFieldsBySubject.get(key) ?? []]]),
     });
   });
@@ -1532,7 +1717,10 @@ export async function listCustomerRecords({ modules, core, names, interactions =
   const views = CUSTOMER_VIEWS.flatMap((view) => {
     if (view.id === 'rinnovi-30-giorni' && !subscriptionComposed) return [];
     const entry = { id: view.id, label: view.label };
-    if (complete !== true) return [entry];
+    // backlog:4eec2e48 (review #1161 P1): ogni linguetta dipende dalla sua
+    // partizione — «Archiviati» dagli archiviati, tutte le altre dagli attivi.
+    const viewNeedsArchived = view.filters?.archiviati === true;
+    if ((viewNeedsArchived ? archivedComplete : activeComplete) !== true) return [entry];
     if (view.id === 'ricontattare-oggi' && (tasks.readable !== true || tasks.complete === false)) return [entry];
     if (view.id === 'da-leggere' && (messages.readable !== true || messages.complete === false || watermarks === null)) return [entry];
     if (view.id === 'da-rispondere' && !repliesReadable) return [entry];
@@ -1562,8 +1750,10 @@ export async function listCustomerRecords({ modules, core, names, interactions =
     complete,
     totalIsExact: complete,
     views,
-    sorts: CUSTOMER_SORTS.map((sort) => ({ ...sort })),
-    columns: CUSTOMER_COLUMNS.map((column) => ({ ...column })),
+    sorts: (fitAvailable ? CUSTOMER_SORTS : CUSTOMER_SORTS.filter((sort) => sort.id !== 'fit'))
+      .map((sort) => ({ ...sort })),
+    columns: (fitAvailable ? CUSTOMER_COLUMNS : CUSTOMER_COLUMNS.filter((column) => column.id !== 'punteggio'))
+      .map((column) => ({ ...column })),
     customColumns: Object.freeze(customDefs.map((def) => Object.freeze({
       key: def.key, label: def.label, type: def.type, options: Object.freeze([...def.options]),
     }))),
