@@ -19,29 +19,29 @@
       "name": "appointments",
       "dir": "appointments",
       "graph": "contract1",
-      "version": 5,
-      "fingerprint": "fd0be285917ee2933f97407465ae8af80be38730ee75128b47403b63c755b1e3"
+      "version": 9,
+      "fingerprint": "0f537713c63510d6334d3522baf7b441df176b624701c755dfc5c9f333443bb8"
     },
     {
       "name": "appointments",
       "dir": "appointments",
       "graph": "contract2",
-      "version": 5,
-      "fingerprint": "a86715d13d69ec13bd4ba47d460025b0213367144ff3d01864da49fd1b01a0a4"
+      "version": 9,
+      "fingerprint": "fc792a7147fb52cbe21090d1d82036d0eaeeb695994bc944387a2999dc423a25"
     },
     {
       "name": "calendar-sync",
       "dir": "calendar-sync",
       "graph": "contract1",
-      "version": 1,
-      "fingerprint": "a1038338cb2602d9c0a6442022d0bed61579d32a9623a634be8af098a7ac92e5"
+      "version": 3,
+      "fingerprint": "ce9b14d65f75cc6658bec905c8c11f1b4fda8b58f87e4b6d3765bb428a30b6bf"
     },
     {
       "name": "calendar-sync",
       "dir": "calendar-sync",
       "graph": "contract2",
-      "version": 1,
-      "fingerprint": "a1038338cb2602d9c0a6442022d0bed61579d32a9623a634be8af098a7ac92e5"
+      "version": 3,
+      "fingerprint": "ce9b14d65f75cc6658bec905c8c11f1b4fda8b58f87e4b6d3765bb428a30b6bf"
     },
     {
       "name": "channels",
@@ -89,29 +89,29 @@
       "name": "customer-data",
       "dir": "customer-data",
       "graph": "contract1",
-      "version": 9,
-      "fingerprint": "1e0b6ac2cb926ed4966033927b0f44bf74b8e6524424392050b86248f42c9f4d"
+      "version": 10,
+      "fingerprint": "0b8f3ac8bbe7fa3772aa88e40f455ac18643f2510ea6828a1cefec9172d009f2"
     },
     {
       "name": "customer-data",
       "dir": "customer-data",
       "graph": "contract2",
-      "version": 9,
-      "fingerprint": "893ce2678a18246363af4306203b21d7a180cb878309c190cf59e1b695cfef34"
+      "version": 10,
+      "fingerprint": "a1881dbe50bbb30798006a514a1a7ead4a6eb4c2288e64efc5f3ea3b11ab49f7"
     },
     {
       "name": "customer-hub",
       "dir": "customer-hub",
       "graph": "contract1",
       "version": 1,
-      "fingerprint": "97065fd8e94612c577517a3e792c4ef35ac6765256f355e774cb8ec3fcba68f4"
+      "fingerprint": "ab74faf1314392e5ddd67cfb4918a3ede96f129665059dffc46ab56cb53faaa9"
     },
     {
       "name": "customer-hub",
       "dir": "customer-hub",
       "graph": "contract2",
       "version": 1,
-      "fingerprint": "ca53a129b334a0d733fe7d81bd4a902cce1c97c37333071235d22511a1b5b2a9"
+      "fingerprint": "18a9104d8775845fc6de207f9eab7f695565c2ea682474abb4f9efe7ea1dd1ed"
     },
     {
       "name": "delivery",
@@ -173,15 +173,15 @@
       "name": "llm",
       "dir": "llm",
       "graph": "contract1",
-      "version": 4,
-      "fingerprint": "0287b6a0fbc6e430783258bb43d9802b897494d09f44680ac92d25763528e7e3"
+      "version": 5,
+      "fingerprint": "d2fdb5c88bd754223e134579ff746a3e152e7254faee480baabfdc9289856740"
     },
     {
       "name": "llm",
       "dir": "llm",
       "graph": "contract2",
-      "version": 4,
-      "fingerprint": "2a98d30054a3bc05f53d69720fe8e358e593f2ea9165b34f648346dcd1fd1a9e"
+      "version": 5,
+      "fingerprint": "7f737d7d0ed59c5a65ec361d70a1c5c7838cf5de3e88a152305ffa438b6dec9f"
     },
     {
       "name": "magic-link",
@@ -236,15 +236,15 @@
       "name": "sequences",
       "dir": "sequences",
       "graph": "contract1",
-      "version": 2,
-      "fingerprint": "2ff0b66cd70a71e1681b2f169514d4334acbfcbc2d3823249309056b80803e60"
+      "version": 3,
+      "fingerprint": "869f3ae3e0eae8db659f748f4306f9c8585586c640f219257eeb4448ebb45698"
     },
     {
       "name": "sequences",
       "dir": "sequences",
       "graph": "contract2",
-      "version": 2,
-      "fingerprint": "a6001fb8ddac8576ea742e2d2e7592a205a8131a7c8e913ad88dd8e9085ddaed"
+      "version": 3,
+      "fingerprint": "1cd0888968ecd947e57b654852fde3cf36b424285002d320037a49d164d81756"
     },
     {
       "name": "service",

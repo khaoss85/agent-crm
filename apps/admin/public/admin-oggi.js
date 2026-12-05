@@ -33,7 +33,8 @@
 
 import { CONNECTOR_CATALOG, matchAdapters } from './admin-connectors.js';
 import { customerInitials, isStaleRead } from './admin-core.js';
-import { NINE_CHANNEL_IDS, channelConnectRoute, channelConnectionCount, channelState, mergeProfileConnections } from './admin-channels-count.js';
+import { NINE_CHANNEL_IDS, channelConnectRoute, channelConnectionCount, channelState, countedChannel, mergeProfileConnections } from './admin-channels-count.js';
+import { syncChannelCount, syncChannelTable, withProfileConnections } from './admin-sync.js';
 import { bindAdminMutations } from './admin-submission.js';
 import { isNotificationMessage, memberText, nameFromProfile, plural, readableName } from './admin-labels.js';
 import { labelFromEmail, reviveCorrespondents, senderAddress, teamCorrespondents, teamWroteTo } from './admin-sender-kind.js';
@@ -65,13 +66,16 @@ export function isSpaceMount(adminBase) {
 
 /**
  * Time-aware Italian greeting for the given hour of day (0-23).
+ * backlog:acd136b3cd5d: the night reads «Buonanotte» (22–5), never
+ * «Buonasera» at 4 in the morning.
  * @param {unknown} hour
  */
 export function greetingForHour(hour) {
   if (typeof hour !== 'number' || !Number.isFinite(hour)) return 'Buongiorno';
   if (hour >= 5 && hour < 12) return 'Buongiorno';
   if (hour >= 12 && hour < 18) return 'Buon pomeriggio';
-  return 'Buonasera';
+  if (hour >= 18 && hour < 22) return 'Buonasera';
+  return 'Buonanotte';
 }
 
 /**
@@ -140,6 +144,26 @@ export function romeDayKey(value) {
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: OGGI_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
     }).format(instant);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Rome hour of day of an instant (0-23), null when unparsable.
+ * backlog:acd136b3cd5d: the greeting reads Rome, never the device clock —
+ * a laptop abroad at 20:00 local still greets a Roman midnight correctly.
+ * @param {unknown} value
+ */
+export function romeHour(value) {
+  const instant = toInstant(value);
+  if (!instant) return null;
+  try {
+    const parts = new Intl.DateTimeFormat('it-IT', {
+      timeZone: OGGI_TIME_ZONE, hour: 'numeric', hourCycle: 'h23',
+    }).formatToParts(instant);
+    const hour = Number(parts.find((part) => part.type === 'hour')?.value ?? NaN);
+    return Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : null;
   } catch {
     return null;
   }
@@ -1182,9 +1206,35 @@ function buildTodayAgendaRows(appointments = [], now = new Date()) {
  * @param {Array<Record<string, any>>} [appointments]
  * @param {Date} [now]
  * @param {Record<string, string|null>} [names] profile names by `resource:id`
+ * @param {Array<Record<string, any>>} [members] team roster
+ * (`/api/spine/memberships` items): a roster address never reads as
+ * customer data in the chi line
  */
 export function buildTodayAgenda(appointments = [], now = new Date(), names = {}, members = [], { pendingNames = false } = {}) {
   const today = buildTodayAgendaRows(appointments, now);
+  const teamMails = new Set(
+    (Array.isArray(members) ? members : [])
+      .map((member) => (typeof member?.email === 'string' ? member.email.trim().toLowerCase() : ''))
+      .filter((mail) => mail.includes('@')),
+  );
+  const hasTeamMail = (text) => {
+    if (typeof text !== 'string' || teamMails.size === 0) return false;
+    const lowered = text.trim().toLowerCase();
+    if (teamMails.has(lowered)) return true;
+    // Keep a quoted local part and its domain together. Also keep a comma
+    // (or similar punctuation) inside a pair of enclosing apostrophes.
+    // Other tokens keep their braces and apostrophes until comparison.
+    const parts = lowered.match(/"(?:\\.|[^"\\])*"@[^\s<>()\[\]",;:«»“”‘’]+|'[^\s<>()\[\]",;:«»“”‘’@]+@[^\s<>()\[\]",;:«»“”‘’@']+[,;:]+'(?=$|[\s<>()\[\]",;:.!?«»“”‘’])|[^\s<>()\[\]",;:«»“”‘’]+/gu) ?? [];
+    return parts.some((part) => {
+      if (teamMails.has(part)) return true;
+      const token = part.replace(/[.!?]+$/, '');
+      // The quoted-local matcher starts at the double quote, after any
+      // opening wrapper. Strip the wrapper and any sentence punctuation it encloses.
+      if (token.startsWith('"') && teamMails.has(token.replace(/[.!?'}]+$/, ''))) return true;
+      const bare = token.replace(/^\{(.*)\}$|^'(.*)'$/, '$1$2');
+      return teamMails.has(token) || teamMails.has(bare.replace(/[,.!?;:]+$/, ''));
+    });
+  };
   return today.map((row) => {
     const id = nonEmptyText(row?.id) ?? '';
     // The prototype's second line under each appointment ("chi"): the
@@ -1197,13 +1247,19 @@ export function buildTodayAgenda(appointments = [], now = new Date(), names = {}
     // cue from the notes reads instead — the roster name of the slot
     // holder never does. Never invented when nothing exists, and never a
     // technical id (production 10/11 read «broker+…@accordo.invalid» and
-    // «google|…» here). A team mailbox is never a name either
+    // «google|…» here). A team mailbox is never customer data either
     // (backlog:57e3d1685e58: the operator's own address read under the
-    // contact).
+    // contact; backlog:1a8f1bff2086, production 13/11: the stored label
+    // carried the space owner address while the title read the customer
+    // profile name). The roster already rides along for the pending mark:
+    // its addresses stay out of the line — the label address reads only
+    // outside the roster, and a notes cue carrying one reads as nothing.
+    // Comparisons trim and ignore case, like every team screen.
     const labelMail = memberText(row?.subjectLabel);
-    const contactMail = labelMail !== null && labelMail.includes('@') ? labelMail : null;
-    const cue = contactMail
-      ?? (nonEmptyText(row?.notes) ? briefSnippet(row.notes, 80) : null);
+    const labelAddress = labelMail !== null && labelMail.includes('@') ? labelMail : null;
+    const contactMail = labelAddress !== null && !hasTeamMail(labelAddress) ? labelAddress : null;
+    const notes = nonEmptyText(row?.notes);
+    const cue = contactMail ?? (notes !== null && !hasTeamMail(notes) ? briefSnippet(notes, 80) : null);
     // The prototype attenuates an appointment already behind us today.
     const start = toInstant(row.startsAt);
     const card = cardHrefForSubject(row);
@@ -1795,12 +1851,15 @@ export function countConnectedNine(connections = [], profile = null) {
  */
 export function missingLeadChannels(connections = [], profile = null, adapters = null) {
   const rows = Array.isArray(connections) ? connections : [];
+  // The shared counted id (admin-channels-count.js), like the strip count
+  // and Stato sync: a row stored under an adapter spelling (gmail,
+  // google-calendar, messenger) votes for its channel, never as missing.
   const active = new Set(
-    rows
-      .filter((row) => row != null && row.status === 'active' && typeof row.channel === 'string')
-      .map((row) => row.channel),
+    mergeProfileConnections(rows, profile)
+      .filter((row) => row != null && row.status === 'active')
+      .map((row) => countedChannel(row.channel))
+      .filter((channel) => channel !== ''),
   );
-  for (const channel of googleNineChannels(profile)) active.add(channel);
   const guided = CONNECTOR_CATALOG.map((entry) => entry?.channel);
   return CONNECTOR_CATALOG
     .filter((entry) => entry != null && !active.has(entry.channel))
@@ -2094,6 +2153,8 @@ export async function loadOggiData(client, now = new Date(), { onEssentials = nu
     // schema is «not yet», never «not active» and never «done for today».
     schemaUnknown: false,
     channelsPartial: false,
+    channelActivity: undefined,
+    channelActivityPending: false,
     // Backlog 0c0186a242af: without a readable space (no space id, or the
     // scoped read refused) Oggi does not know whether the channels are
     // active — unknown, never «not active». The render keeps the honest
@@ -2339,6 +2400,7 @@ export async function loadOggiData(client, now = new Date(), { onEssentials = nu
   outcome.next = upcomingAppointment(outcome.appointments, now);
   // The essentials are in (agenda, Da rispondere, advisor, channels): the
   // day can paint now; the names and the call recap fill in after.
+  outcome.channelActivityPending = domains.channels != null && space !== null;
   if (typeof onEssentials === 'function') {
     try {
       onEssentials({ ...outcome, pending: true });
@@ -2391,6 +2453,20 @@ export async function loadOggiData(client, now = new Date(), { onEssentials = nu
     }
     if (namesIn === true) namesPublished = true;
   };
+  // The activity endpoint sees the same channel projection as Stato sync.
+  // Keep the scoped records read for inbox classification and let the
+  // activity strip arrive independently of the first paint.
+  const activityLanded = domains.channels == null || space === null ? skip
+    : reads.request(`/api/connectors/activity?spaceId=${encodeURIComponent(space)}&feedLimit=1`)
+      .then((activity) => {
+        outcome.channelActivity = activity?.spaceId === space && Array.isArray(activity.connections) ? activity : null;
+      }, (error) => {
+        noteReadFailure(`connector activity spaceId=${space}`, error);
+        outcome.channelActivity = null;
+      }).then(() => {
+        outcome.channelActivityPending = false;
+        named(namesPublished);
+      });
   const repliesBranch = repliesRead.then(async (replies) => {
     outcome.replies = replies;
     outcome.repliesPending = false;
@@ -2446,6 +2522,7 @@ export async function loadOggiData(client, now = new Date(), { onEssentials = nu
   await unreadBranch;
   if (answeredLate) named();
   await briefRead;
+  await activityLanded;
   // Voce 785aeb28bd18: where the load time went, step by step.
   outcome.timings = { ...stepMs, total: Math.max(0, nowMs() - loadStartedAt) };
   return outcome;
@@ -2648,6 +2725,8 @@ function renderAdvisorRow(doc, action, state, events = {}, disabled = false, pre
  *     brief?: { title: unknown, when: unknown, bullets: Array<string>, sources: Array<{ label: string, href: string }> } | null,
  *     missing?: Array<{ channel: unknown, label: unknown }>,
  *     connections?: Array<{ channel?: unknown, status?: unknown }>,
+ *     channelActivity?: any,
+ *     channelActivityPending?: boolean,
  *     channelAdapters?: unknown,
  *     channelsPartial?: boolean,
  *     channelsUnknown?: boolean,
@@ -2683,7 +2762,10 @@ export function renderOggi({
   const page = el(doc, 'div', 'bo-oggi');
   mount.appendChild(page);
   const person = nonEmptyText(userName) ?? (typeof spaceName === 'string' && spaceName !== '' ? spaceName : 'il tuo spazio');
-  const hour = now instanceof Date ? now.getHours() : NaN;
+  // backlog:acd136b3cd5d: Rome hour, never the device clock (an invalid
+  // instant keeps the old neutral fallback through greetingForHour).
+  const rome = now instanceof Date ? romeHour(now) : null;
+  const hour = rome === null ? (now instanceof Date ? now.getHours() : NaN) : rome;
 
   page.appendChild(el(doc, 'p', 'bo-kicker', oggiDateLine(now)));
   // The prototype's only h1: same bo-oggi-hello token, so the supervisor's
@@ -3190,13 +3272,14 @@ export function renderOggi({
 
   // ---- Missing channels ----
   const missing = Array.isArray(home.missing) ? home.missing : [];
-  if (home.availability?.channels === false) {
+  if (home.availability?.channels === false && home.channelActivity == null && !home.channelActivityPending) {
     // Backlog 803d127c4458: even when the channels do not read (no space
     // yet, refused read, package not composed), the operator keeps the way
     // to connect one — the strip never strands them without a link.
     // Backlog 0c0186a242af: without a readable space the section is
     // unknown, never «not active» — Oggi did not read, so it cannot say.
     const note = el(doc, 'section', 'bo-oggi-section');
+    note.setAttribute('data-oggi-section', 'channels');
     note.appendChild(el(doc, 'p', 'bo-muted', home.channelsUnknown === true || schemaUnknown
       ? 'I canali non si sono potuti leggere in questo spazio.'
       : 'I canali non sono attivi in questo spazio.'));
@@ -3209,14 +3292,14 @@ export function renderOggi({
     note.appendChild(anchor);
     page.appendChild(note);
   } else {
-    // The prototype strip (9c7d1477a8d4, production 08/11 after #687):
-    // «x di 9 collegati», always the line «per non perdere nessun lead», and
-    // the names are the connectable lead channels missing (a connectable
-    // Telegram joins them, the count stays on the nine). The missing
-    // channels that are not leads to connect here (Google Calendar, Stripe)
-    // are named apart, so what the text promises adds up with the count.
-    const invite = Array.isArray(home.connections)
-      ? buildChannelInvite({ connections: home.connections, profile: home.profile ?? null, adapters: home.channelAdapters ?? null })
+    const profile = home.profile ?? null;
+    const adapters = home.channelAdapters ?? null;
+    const activity = withProfileConnections(home.channelActivity ?? null, profile);
+    const activityUnavailable = home.channelActivity === null;
+    const showCount = activity !== null || activityUnavailable;
+    const connections = activity?.connections ?? home.connections;
+    const invite = Array.isArray(connections)
+      ? buildChannelInvite({ connections, profile, adapters })
       : {
         connected: OGGI_TOTAL_CHANNELS - Math.min(missing.length, OGGI_TOTAL_CHANNELS),
         total: OGGI_TOTAL_CHANNELS,
@@ -3227,19 +3310,25 @@ export function renderOggi({
     // would undercount «x di 9» and could drop the very channel to invite.
     // The note renders even with no leads left, so a capped read never
     // passes for a complete one.
-    const partialChannels = home.channelsPartial === true && Array.isArray(home.connections);
+    const partialChannels = activity === null && home.channelsPartial === true && Array.isArray(home.connections);
+    const count = activity === null ? invite : syncChannelCount(syncChannelTable(activity, Date.now(), { profile, adapters }));
+    const countLabel = home.channelActivityPending
+      ? 'Lettura dei canali in corso…'
+      : `${count.connected} di ${count.total} collegati`;
     // With the adapters known the strip can name only «non ancora
     // disponibile» channels: the count still shows, without a Collega.
-    if (invite.leads.length > 0 || invite.aside !== null || partialChannels) {
+    if (invite.leads.length > 0 || invite.aside !== null || partialChannels || showCount || home.channelActivityPending) {
       const section = el(doc, 'section', 'bo-oggi-section');
       // backlog:ca53e443db44: keyed so the late refill swaps it in place
       // when the deferred profile lands — the strip is profile-dependent.
       section.setAttribute('data-oggi-section', 'channels');
       // The strip lands on #/connettori, whose head is the Collegamenti
       // Google card with the Collega links.
-      if (invite.leads.length > 0) {
+      if (home.channelActivityPending) {
+        section.appendChild(el(doc, 'p', 'bo-muted', countLabel));
+      } else if (invite.leads.length > 0) {
         const anchor = el(doc, 'a', 'bo-oggi-invite', '');
-        anchor.appendChild(el(doc, 'strong', undefined, `${invite.connected} di ${invite.total} collegati`));
+        anchor.appendChild(el(doc, 'strong', undefined, countLabel));
         const aside = invite.aside !== null ? ` (${invite.aside})` : '';
         anchor.appendChild(el(doc, 'span', undefined, ` Collega ${invite.leads.join(', ')} per non perdere nessun lead${aside} →`));
         anchor.setAttribute('href', '#/connettori');
@@ -3248,11 +3337,14 @@ export function renderOggi({
           navigate('#/connettori');
         });
         section.appendChild(anchor);
-      } else if (invite.aside !== null) {
+      } else if (invite.aside !== null || showCount) {
         const note = el(doc, 'p', 'bo-oggi-invite-note');
-        note.appendChild(el(doc, 'strong', undefined, `${invite.connected} di ${invite.total} collegati`));
-        note.appendChild(el(doc, 'span', undefined, ` (${invite.aside})`));
+        note.appendChild(el(doc, 'strong', undefined, countLabel));
+        if (invite.aside !== null) note.appendChild(el(doc, 'span', undefined, ` (${invite.aside})`));
         section.appendChild(note);
+      }
+      if (activityUnavailable) {
+        section.appendChild(el(doc, 'p', 'bo-muted', 'Stato sync non disponibile. Il conteggio usa i collegamenti letti da Oggi.'));
       }
       if (partialChannels) {
         section.appendChild(el(doc, 'p', 'bo-muted', `Mostro i primi ${home.connections.length} collegamenti (elenco parziale).`));
@@ -3581,6 +3673,8 @@ export function createOggiView(deps) {
         inbox,
         missing,
         connections: last.connections,
+        channelActivity: last.channelActivity,
+        channelActivityPending: last.channelActivityPending === true,
         channelAdapters: last.channelAdapters ?? null,
         channelsPartial: last.channelsPartial === true,
         channelsUnknown: last.channelsUnknown === true,
