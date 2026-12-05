@@ -12,7 +12,7 @@
 
 import { elFor, uiBusy, uiSelect, uiSkeleton } from './admin-ui.js';
 import { formatAmount, humanReadError, humanWriteError, italianDay } from './admin-core.js';
-import { MAX_OFFER_VALUE_CENTS, centsToField, euroToCents, offerShareMessage, offerShareShortLabel, offerShareUrl, OFFER_SHARE_LIVE_LINK_LOST } from './admin-offer-panel.js';
+import { MAX_OFFER_VALUE_CENTS, centsToField, euroToCents, offerShareMessage, offerShareShortLabel, offerShareUrlFromAnswer, OFFER_SHARE_LIVE_LINK_LOST } from './admin-offer-panel.js';
 import { isBoardPlacement, offerActorLabel, offerCreatorLabel, OFFER_AUDIT_LIMIT, discountRuleLabel, italianDateTime, offerCustomer, priceBookLabel, offerStageLabel, personLabel, personOf, stageMoveLabels, stageMoveOf, teamPeople, upperFirst } from './admin-labels.js';
 import { offerStageMenu } from './admin-customer-card.js';
 import { createStageConfirm, readStageConfirm, showStageConfirm, stageNeedsConfirm } from './admin-pipeline.js';
@@ -1433,7 +1433,7 @@ export function createOfferDetail(deps) {
         const expiresAt = typeof share?.expiresAt === 'string' ? share.expiresAt : null;
         let url = null;
         if (fresh !== null) {
-          url = offerShareUrl(spaceOrigin, fresh);
+          url = offerShareUrlFromAnswer(spaceOrigin, result);
           if (url !== null) shareLinks.set(quote.id, { url, expiresAt });
         } else {
           url = shareLinks.get(quote.id)?.url ?? null;
@@ -1527,7 +1527,7 @@ export function createOfferDetail(deps) {
         const result = answer?.result ?? answer ?? {};
         const fresh = typeof result.token === 'string' && result.token !== '' ? result.token : null;
         const expiresAt = typeof result.share?.expiresAt === 'string' ? result.share.expiresAt : null;
-        const url = fresh !== null ? offerShareUrl(spaceOrigin, fresh) : null;
+        const url = fresh !== null ? offerShareUrlFromAnswer(spaceOrigin, result) : null;
         if (url === null) {
           say('Nuovo link non creato: la risposta è senza link. Riprova più tardi.', true);
           return;

@@ -7,7 +7,7 @@ import { directionOf, matchConnections } from './admin-connectors.js';
 import { readCachedProfile, readProfile } from './admin-profilo.js';
 import { bindAdminMutations } from './admin-submission.js';
 import { SYNC_LABELS, auditActorLabel, authorName, offerCreatorLabel, OFFER_AUDIT_LIMIT, isTechnicalMemberText, italianDateTime, offerStageLabel, offerStateLabel, personOf, plural, readableName, stageMoveLabels, stageMoveOf, teamPeople, upperFirst } from './admin-labels.js';
-import { openOfferPanel, offerShareMessage, offerShareShortLabel, offerShareUrl, OFFER_SHARE_LIVE_LINK_LOST } from './admin-offer-panel.js';
+import { openOfferPanel, offerShareMessage, offerShareShortLabel, offerShareUrlFromAnswer, OFFER_SHARE_LIVE_LINK_LOST } from './admin-offer-panel.js';
 import { openAppointmentPanel } from './admin-appointment-panel.js';
 import { mergeHandoffIntoDraft } from './admin-composer-handoff.js';
 import { knownNumbers, openCallNumberPanel } from './admin-call-number.js';
@@ -6219,7 +6219,7 @@ export function createCustomerCardView(deps) {
             const origin = typeof deps.origin === 'string' && deps.origin !== ''
               ? deps.origin
               : (typeof globalThis.location?.origin === 'string' ? globalThis.location.origin : '');
-            const url = offerShareUrl(origin, fresh);
+            const url = offerShareUrlFromAnswer(origin, result);
             if (url === null) {
               if (mount.contains(shareLine)) sayShare('Link non creato: indirizzo non valido. Riprova più tardi.', true);
               return;
