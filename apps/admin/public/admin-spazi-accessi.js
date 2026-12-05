@@ -1481,6 +1481,13 @@ export function createSpaziAccessiView(deps) {
       // Same promise as the new-space toggle: closing from the toggle keeps
       // keyboard focus on it.
       if (wasMenuOpen) focusToggle(inviteToggleSelector);
+      else if (state.inviteMenuOpen) {
+        // Opening paints the menu new: focus its first voice, as the
+        // new-space menu does (backlog:5eea67c89cae).
+        const menuNode = mount.querySelector('div[aria-label="Invita persona"]');
+        const firstVoice = menuNode && typeof menuNode.querySelector === 'function' ? menuNode.querySelector('button') : null;
+        if (firstVoice && typeof firstVoice.focus === 'function') firstVoice.focus();
+      }
     });
     inviteToggle.addEventListener('keydown', (event) => {
       if (event?.key === 'Escape' || event?.key === 'Esc') closeMenus(inviteToggleSelector);
