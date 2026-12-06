@@ -5228,7 +5228,10 @@ export function createCalendarioView(deps) {
       // With no step at that instant the requested interval is read from the
       // draft itself and checked against the held week (the held-booking
       // guard), never against a step the server cannot return.
-      const timedEndMs = Number.isFinite(timedAt) && timedAt >= nowMs
+      // An aligned instant (minute % 15 === 0) with no step is a step the
+      // server answered held: it is never rebuilt from the draft.
+      const offGridInstant = Number.isFinite(timedAt) && (romeMinutes(new Date(timedAt).toISOString()) ?? 0) % 15 !== 0;
+      const timedEndMs = Number.isFinite(timedAt) && timedAt >= nowMs && (stepOf || offGridInstant)
         ? (Date.parse(String(draft.endsAt ?? '')) || timedAt + draftMinutes(draft) * 60 * 1000)
         : NaN;
       const timedProposal = stepOf
