@@ -252,3 +252,28 @@ test('with channel data the route accepts a faithful echo of the weeks count (P1
     reason: 'ai',
   });
 });
+
+test('a composition that holds only completeAssistantCall (the pilot) still gets the AI lines', async (t) => {
+  const { app, baseUrl } = await summaryServer(t);
+  assert.equal(app.completeLlmCall, undefined, 'the pilot shape: no completeLlmCall');
+  const seen = {};
+  app.completeAssistantCall = async (request) => {
+    seen.request = request;
+    return { text: 'Il periodo ha portato 1 preventivo aperto da 100 €.\nVinta 1 e persa 1 nel mese.', dryRun: false };
+  };
+  const body = await (await fetch(`${baseUrl}/api/reporting/summary?period=2026-10&spaceId=presti`)).json();
+  assert.equal(body.reason, 'ai');
+  assert.equal(body.lines.length, 2);
+  assert.equal(seen.request.spaceId, 'presti');
+  assert.equal(seen.request.purpose, 'reporting-summary');
+});
+
+test('completeAssistantCall with no provider composed answers ai-disabled, not an error', async (t) => {
+  const { app, baseUrl } = await summaryServer(t);
+  app.completeAssistantCall = async () => {
+    throw Object.assign(new Error('no llm provider'), { code: 'OPERATION_LLM_NOT_COMPOSED' });
+  };
+  const response = await fetch(`${baseUrl}/api/reporting/summary?period=2026-10&spaceId=presti`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { lines: null, reason: 'ai-disabled' });
+});

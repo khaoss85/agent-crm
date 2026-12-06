@@ -1,5 +1,8 @@
 # Tasks
 
+- [x] Customer card voice note (8f1dbd7a3c5e): explain local or remote browser transcription and distinguish a blocked recognition service from a denied or missing microphone.
+- [x] Customer card offer-link recovery (e5de90ac5daf): show the recovery link on quotes attached to an offer and a single explanatory status on standalone quotes.
+
 - [x] Sales playbook website source (ad7e03ac3670): use page text from the application's website reader in the existing proposal flow. The application still needs to wire the reader and the backoffice editor.
 
 - [x] Contact card archive follow-up (91c92940274c): integrate the service/card projection from #1077; restore refreshes the active card, named refusal codes select action-specific text, and unrelated 409/503 keep the shared error handling. Live verification and merge remain independently gated.

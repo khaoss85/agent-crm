@@ -2352,9 +2352,14 @@ export function buildRouter(app) {
     const model = await readReportingDashboardModel(app, query);
     const { facts, counts } = reportingSummaryFacts(model);
     if (!reportingSummaryHasData(counts)) return { lines: null, reason: 'empty' };
+    // The pilot composes the llm package as `completeAssistantCall` (same
+    // request shape, same gate/caps/audit), not `completeLlmCall`: use the
+    // first one the composition holds (backlog:766e9cf9469e, 2nd return).
     const complete = typeof app.completeLlmCall === 'function'
       ? (request) => app.completeLlmCall(request)
-      : null;
+      : typeof app.completeAssistantCall === 'function'
+        ? (request) => app.completeAssistantCall(request)
+        : null;
     // Voce 5c9e006a: the caller organization comes from the verified
     // identity, never the body — spend on another organization's space
     // refuses inside `complete` before any provider is touched.

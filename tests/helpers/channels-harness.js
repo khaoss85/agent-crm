@@ -47,7 +47,7 @@ export const CHANNEL_MANIFEST_NAMES = Object.freeze([
  * @param {{
  *   adapterDefinition: any, fixtureApi: any,
  *   secretRef?: string, secretValue?: string,
- *   calendarReads?: ((request: any) => Array<any>) | null,
+ *   calendarReads?: ((request: any) => Array<any> | PromiseLike<Array<any>>) | null,
  *   tenantId?: string, config?: Record<string, any>,
  *   resolveSender?: ((request: any) => Promise<any>) | null,
  *   interactionLog?: { logMessage: (request: any) => Promise<any> } | null,

@@ -346,6 +346,8 @@ function actorId(actor) {
 
 const SYSTEM = () => trustedSystemActor('channel package internal write');
 
+/** @typedef {Array<{ connectionKey: unknown, received: unknown, lastReceivedAt: unknown }>} CalendarReadRows */
+
 /**
  * @param {{
  *   database: any, modules: any, registries: any,
@@ -353,7 +355,7 @@ const SYSTEM = () => trustedSystemActor('channel package internal write');
  *   tenantId: string,
  *   config?: Record<string, any>,
  *   interactionLog?: { logMessage: (request: any) => Promise<any>, advanceMessage?: (record: any, to: any, errorCode?: any) => Promise<any> } | null,
- *   calendarReads?: ((request: { spaceId: string }) => Array<{ connectionKey: unknown, received: unknown, lastReceivedAt: unknown }>) | null,
+ *   calendarReads?: ((request: { spaceId: string }) => CalendarReadRows | PromiseLike<CalendarReadRows>) | null,
  * }} deps `resolveSecret` is the deployment's custody edge (platform
  * runtime-vault in production, a fixture map in tests): the reference is
  * stored, the value is resolved at call time and never persisted.
@@ -1769,14 +1771,7 @@ export function createChannelOperations(deps) {
    * honest. The first well-formed item wins per connection, so a doubled
    * deployment list cannot double-count one channel.
    */
-  function readPulledByKey(spaceId) {
-    if (calendarReads === null) return null;
-    let listed;
-    try {
-      listed = calendarReads({ spaceId });
-    } catch {
-      return null;
-    }
+  function pulledByConnection(listed) {
     if (!Array.isArray(listed)) return null;
     const byKey = new Map();
     for (const item of listed) {
@@ -1786,7 +1781,7 @@ export function createChannelOperations(deps) {
       if (!Number.isSafeInteger(received) || received < 0) continue;
       byKey.set(connectionKey, Object.freeze({
         received,
-        lastReceivedAt: typeof lastReceivedAt === 'string' && lastReceivedAt !== '' ? lastReceivedAt : null,
+        lastReceivedAt: received > 0 && isCanonicalInstant(lastReceivedAt) ? lastReceivedAt : null,
       }));
     }
     return byKey;
@@ -1797,10 +1792,36 @@ export function createChannelOperations(deps) {
     if (!Number.isSafeInteger(feedLimit) || feedLimit < 1 || feedLimit > 100) {
       throw new ValidationError('feed limit must be an integer 1-100', { field: 'feedLimit' });
     }
+    // Keep sync callers working when the tally is absent or synchronous.
+    // The HTTP activity route already awaits the result.
+    const readFailed = () => {
+      console.error(`[accordo] channels calendar tally read failed: code=CALENDAR_TALLY_READ_FAILED spaceId=${spaceId}`);
+      return null;
+    };
+    let pulledByKey;
+    try {
+      const listed = calendarReads?.({ spaceId }) ?? null;
+      if (listed !== null && !Array.isArray(listed)) {
+        const then = listed.then;
+        if (typeof then === 'function') {
+          // Assimilate the captured method without reading the provider's getter again.
+          return Promise.resolve({
+            then(resolve, reject) { Reflect.apply(then, listed, [resolve, reject]); },
+          }).then(pulledByConnection).catch(readFailed)
+            .then((byKey) => buildSyncActivity(spaceId, feedLimit, byKey));
+        }
+      }
+      pulledByKey = pulledByConnection(listed);
+    } catch {
+      pulledByKey = readFailed();
+    }
+    return buildSyncActivity(spaceId, feedLimit, pulledByKey);
+  }
+
+  function buildSyncActivity(spaceId, feedLimit, pulledByKey) {
     const inboxService = inbox();
     const letterService = letters();
 
-    const pulledByKey = readPulledByKey(spaceId);
     const entries = connections().listWhere({ spaceId }).map((connection) => {
       const traffic = { spaceId, connectionKey: connection.sourceKey };
       const inboxCount = { received: inboxService.countWhere(traffic) };
@@ -1885,7 +1906,7 @@ export function createChannelOperations(deps) {
 
     let lastActivityAt = null;
     for (const entry of entries) {
-      for (const at of [entry.inbox.lastReceivedAt, entry.outbox.lastFailedAt]) {
+      for (const at of [entry.inbox.lastReceivedAt, entry.inbox.lastPulledAt, entry.outbox.lastFailedAt]) {
         if (typeof at === 'string' && (lastActivityAt === null || at > lastActivityAt)) lastActivityAt = at;
       }
     }

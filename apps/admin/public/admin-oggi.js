@@ -1212,6 +1212,29 @@ function buildTodayAgendaRows(appointments = [], now = new Date()) {
  */
 export function buildTodayAgenda(appointments = [], now = new Date(), names = {}, members = [], { pendingNames = false } = {}) {
   const today = buildTodayAgendaRows(appointments, now);
+  const teamMails = new Set(
+    (Array.isArray(members) ? members : [])
+      .map((member) => (typeof member?.email === 'string' ? member.email.trim().toLowerCase() : ''))
+      .filter((mail) => mail.includes('@')),
+  );
+  const hasTeamMail = (text) => {
+    if (typeof text !== 'string' || teamMails.size === 0) return false;
+    const lowered = text.trim().toLowerCase();
+    if (teamMails.has(lowered)) return true;
+    // Keep a quoted local part and its domain together. Also keep a comma
+    // (or similar punctuation) inside a pair of enclosing apostrophes.
+    // Other tokens keep their braces and apostrophes until comparison.
+    const parts = lowered.match(/"(?:\\.|[^"\\])*"@[^\s<>()\[\]",;:«»“”‘’]+|'[^\s<>()\[\]",;:«»“”‘’@]+@[^\s<>()\[\]",;:«»“”‘’@']+[,;:]+'(?=$|[\s<>()\[\]",;:.!?«»“”‘’])|[^\s<>()\[\]",;:«»“”‘’]+/gu) ?? [];
+    return parts.some((part) => {
+      if (teamMails.has(part)) return true;
+      const token = part.replace(/[.!?]+$/, '');
+      // The quoted-local matcher starts at the double quote, after any
+      // opening wrapper. Strip the wrapper and any sentence punctuation it encloses.
+      if (token.startsWith('"') && teamMails.has(token.replace(/[.!?'}]+$/, ''))) return true;
+      const bare = token.replace(/^\{(.*)\}$|^'(.*)'$/, '$1$2');
+      return teamMails.has(token) || teamMails.has(bare.replace(/[,.!?;:]+$/, ''));
+    });
+  };
   return today.map((row) => {
     const id = nonEmptyText(row?.id) ?? '';
     // The prototype's second line under each appointment ("chi"): the
@@ -1232,27 +1255,11 @@ export function buildTodayAgenda(appointments = [], now = new Date(), names = {}
     // its addresses stay out of the line — the label address reads only
     // outside the roster, and a notes cue carrying one reads as nothing.
     // Comparisons trim and ignore case, like every team screen.
-    const teamMails = new Set(
-      (Array.isArray(members) ? members : [])
-        .map((member) => (typeof member?.email === 'string' ? member.email.trim().toLowerCase() : ''))
-        .filter((mail) => mail.includes('@')),
-    );
-    const isTeamMail = (text) => {
-      if (typeof text !== 'string') return false;
-      const lowered = text.trim().toLowerCase();
-      if (lowered === '') return false;
-      return teamMails.has(lowered);
-    };
-    const cueHasTeamMail = (text) => {
-      if (typeof text !== 'string') return false;
-      const tokens = text.toLowerCase().match(/[^@\s<>()]+@[^@\s<>()]+\.[^@\s<>()]+/g) ?? [];
-      return tokens.some((token) => teamMails.has(token));
-    };
     const labelMail = memberText(row?.subjectLabel);
     const labelAddress = labelMail !== null && labelMail.includes('@') ? labelMail : null;
-    const contactMail = labelAddress !== null && !isTeamMail(labelAddress) ? labelAddress : null;
-    const notesCue = nonEmptyText(row?.notes) ? briefSnippet(row.notes, 80) : null;
-    const cue = contactMail ?? (notesCue !== null && !cueHasTeamMail(notesCue) ? notesCue : null);
+    const contactMail = labelAddress !== null && !hasTeamMail(labelAddress) ? labelAddress : null;
+    const notes = nonEmptyText(row?.notes);
+    const cue = contactMail ?? (notes !== null && !hasTeamMail(notes) ? briefSnippet(notes, 80) : null);
     // The prototype attenuates an appointment already behind us today.
     const start = toInstant(row.startsAt);
     const card = cardHrefForSubject(row);

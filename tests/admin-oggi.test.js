@@ -683,11 +683,110 @@ test('1a8f1bff2086: the chi line never shows the space owner email under a custo
   );
 });
 
+test('1a8f1bff2086: Oggi hides the owner email next to punctuation in notes', () => {
+  const ownerMail = 'titolare@spazio-di-prova.it';
+  const roster = [{ email: ownerMail }];
+  for (const address of [
+    ...['.', ',', ';', ':', '!', '?'].map((mark) => `${ownerMail}${mark}`),
+    `[${ownerMail}]`, `(${ownerMail})`, `{${ownerMail}}`,
+    `"${ownerMail}"`, `'${ownerMail}'`, `«${ownerMail}»`,
+  ]) {
+    const appointment = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${address}` };
+    assert.equal(buildTodayAgenda([appointment], OGGI_NOW, {}, roster)[0].who, null, address);
+  }
+  const clipped = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `${'Nota '.repeat(14)}${ownerMail}.` };
+  assert.equal(buildTodayAgenda([clipped], OGGI_NOW, {}, roster)[0].who, null);
+});
+
+test('1a8f1bff2086: Oggi hides the owner email inside a decorated appointment label', () => {
+  const ownerMail = 'titolare@spazio-di-prova.it';
+  const roster = [{ email: ownerMail }];
+  const names = { 'lead:lead-1': 'Mario Rossi' };
+  for (const subjectLabel of [
+    `Organizzatore: ${ownerMail}`, `mailto:${ownerMail}`,
+    `Titolare Spazio <${ownerMail.toUpperCase()}>`, `${ownerMail}.`,
+  ]) {
+    const appointment = { ...APPT_TODAY, subjectLabel, notes: 'Il cliente chiede il listino.' };
+    const [row] = buildTodayAgenda([appointment], OGGI_NOW, names, roster);
+    assert.equal(row.title, 'Mario Rossi');
+    assert.equal(row.who, appointment.notes, subjectLabel);
+  }
+});
+
+test('1a8f1bff2086: Oggi hides a roster mailbox with braces in its local part', () => {
+  const ownerMail = 'team{ore}@spazio.it';
+  const roster = [{ email: ownerMail }];
+  const appointment = {
+    ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${ownerMail}`,
+  };
+  assert.equal(buildTodayAgenda([appointment], OGGI_NOW, {}, roster)[0].who, null);
+  const labelled = { ...appointment, subjectLabel: `Organizzatore: {${ownerMail}}.`, notes: '' };
+  assert.equal(buildTodayAgenda([labelled], OGGI_NOW, {}, roster)[0].who, null);
+});
+
+test('1a8f1bff2086: Oggi keeps a customer mailbox with a brace before a roster suffix', () => {
+  const customerMail = 'team{ore@spazio.it';
+  const roster = [{ email: 'ore@spazio.it' }];
+  const appointment = { ...APPT_TODAY, subjectLabel: customerMail, notes: '' };
+  assert.equal(buildTodayAgenda([appointment], OGGI_NOW, {}, roster)[0].who, customerMail);
+  const noted = { ...appointment, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${customerMail}.` };
+  assert.equal(buildTodayAgenda([noted], OGGI_NOW, {}, roster)[0].who, noted.notes);
+});
+
+test('1a8f1bff2086: Oggi hides a quoted roster mailbox with a comma in its local part', () => {
+  const ownerMail = '"ops,dispatch"@spazio.it';
+  const roster = [{ email: ownerMail }];
+  const appointment = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${ownerMail}` };
+  assert.equal(buildTodayAgenda([appointment], OGGI_NOW, {}, roster)[0].who, null);
+  const labelled = { ...appointment, subjectLabel: `Organizzatore: <${ownerMail}>,`, notes: 'Chiede il listino.' };
+  assert.equal(buildTodayAgenda([labelled], OGGI_NOW, {}, roster)[0].who, labelled.notes);
+});
+
+test('1a8f1bff2086: Oggi hides a quoted roster mailbox enclosed by apostrophes or braces', () => {
+  const ownerMail = '"ops,dispatch"@spazio.it';
+  const roster = [{ email: ownerMail }];
+  const notes = 'Chiede il listino.';
+  const rows = [`'${ownerMail}'`, `{${ownerMail}}.`].flatMap((address) => [
+    { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${address}` },
+    { ...APPT_TODAY, subjectLabel: `Organizzatore: ${address}`, notes },
+  ]);
+  assert.deepEqual(rows.map((row) => buildTodayAgenda([row], OGGI_NOW, {}, roster)[0].who), [null, notes, null, notes]);
+  const customerMail = '"ops,dispatch"@spazio.it.example';
+  const customer = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a {${customerMail}}.` };
+  assert.equal(buildTodayAgenda([customer], OGGI_NOW, {}, roster)[0].who, customer.notes);
+});
+
+test('1a8f1bff2086: Oggi hides quoted roster mailboxes with punctuation inside closing wrappers', () => {
+  const ownerMail = '"ops,dispatch"@spazio.it';
+  const customerMail = '"ops,dispatch"@spazio.it.example';
+  const roster = [{ email: ownerMail }];
+  const customerNotes = 'Chiede il listino.';
+  const cases = [
+    [`'${ownerMail}.'`, `'${customerMail}.'`],
+    [`{${ownerMail}!?}`, `{${customerMail}!?}`],
+  ];
+  for (const [ownerAddress, customerAddress] of cases) {
+    const appointment = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a ${ownerAddress}` };
+    const labelled = { ...appointment, subjectLabel: `Organizzatore: ${ownerAddress}`, notes: customerNotes };
+    const customer = { ...appointment, notes: `Scrivere a ${customerAddress}` };
+    const rows = buildTodayAgenda([appointment, labelled, customer], OGGI_NOW, {}, roster);
+    assert.deepEqual(rows.map((row) => row.who), [null, customerNotes, customer.notes], ownerAddress);
+  }
+});
+
+test('1a8f1bff2086: Oggi hides the owner email with a comma inside apostrophes', () => {
+  const ownerMail = 'titolare@spazio.it';
+  const roster = [{ email: ownerMail }];
+  const appointment = { ...APPT_TODAY, subjectLabel: 'Mario Rossi', notes: `Scrivere a '${ownerMail},' poi chiamare` };
+  assert.equal(buildTodayAgenda([appointment], OGGI_NOW, {}, roster)[0].who, null);
+  const customer = { ...appointment, notes: "Scrivere a 'o'titolare@spazio.it,' poi chiamare" };
+  assert.equal(buildTodayAgenda([customer], OGGI_NOW, {}, roster)[0].who, customer.notes);
+});
+
 test('1a8f1bff2086: a customer address that merely contains a team address as suffix still reads', () => {
   // REVIEW_FINDINGS_BLOCK rev-agent-crm-1147-d5c9e2ebd66a P2: the roster
   // match used substring, so a customer mailbox ending with a shorter team
-  // address was hidden. The label matches by value; a notes cue is hidden
-  // only when one of its email tokens is a roster address.
+  // address was hidden. Both sources match whole addresses.
   const roster = [{ subject: 'op-1', displayName: 'Team', email: 'ore@spazio.it' }];
   const labelled = {
     ...APPT_TODAY, id: 'appt-suffix-label', teamMemberId: 'op-1',
@@ -717,6 +816,8 @@ test('1a8f1bff2086: a customer address that merely contains a team address as su
     'Scrivere a tore@spazio.it per il rinnovo.',
     'a notes cue with only a non-team address still reads',
   );
+  const apostrophe = { ...noted, notes: "Scrivere a d'ore@spazio.it." };
+  assert.equal(buildTodayAgenda([apostrophe], OGGI_NOW, {}, roster)[0].who, apostrophe.notes);
 });
 
 test('agenda rows link the scheda when it resolves, the calendar event otherwise', () => {
