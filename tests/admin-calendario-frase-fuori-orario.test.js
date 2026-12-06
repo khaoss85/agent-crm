@@ -116,7 +116,7 @@ test('a timed 20-minute appointment fits at 17:40 even when the 30-minute search
   const mount = createMount();
   const client = phraseClient({
     draft: { ...DRAFT_19, startsAt, durationMinutes: 20 },
-    slots: [{ startsAt, endsAt: '2026-11-12T17:10:00.000Z' }],
+    slots: [{ startsAt: '2026-11-12T17:00:00.000Z', endsAt: '2026-11-12T17:30:00.000Z' }], // server-aligned: first step at or after 17:40 is 18:00 Rome, never 17:40
   });
   const view = createCalendarioView({ searchDelayMs: 0, doc: createFakeDocument(), mount, client, now: NOW });
   await askPhrase(view, mount, 'giovedì alle 17:40 per 20 minuti con Guido');

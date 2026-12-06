@@ -5223,9 +5223,21 @@ export function createCalendarioView(deps) {
       const stepOf = Number.isFinite(timedAt) && timedAt >= nowMs
         ? onDay.find((slot) => Date.parse(String(slot?.startsAt ?? '')) === timedAt) ?? null
         : null;
-      const timedProposal = stepOf ? { ...stepOf, endsAt: draft.endsAt ?? stepOf.endsAt } : null;
-      const freeTimedProposal = stepOf && timedProposal
-        && Date.parse(timedProposal.endsAt) <= Date.parse(stepOf.endsAt)
+      // Review #1164 P2: the server aligns its steps to a 15/30-minute grid
+      // (alignedSlotStart), so a time like 17:40 never comes back as a step.
+      // With no step at that instant the requested interval is read from the
+      // draft itself and checked against the held week (the held-booking
+      // guard), never against a step the server cannot return.
+      const timedEndMs = Number.isFinite(timedAt) && timedAt >= nowMs
+        ? (Date.parse(String(draft.endsAt ?? '')) || timedAt + draftMinutes(draft) * 60 * 1000)
+        : NaN;
+      const timedProposal = stepOf
+        ? { ...stepOf, endsAt: draft.endsAt ?? stepOf.endsAt }
+        : (Number.isFinite(timedEndMs) && timedEndMs > timedAt
+          ? { startsAt: new Date(timedAt).toISOString(), endsAt: new Date(timedEndMs).toISOString() }
+          : null);
+      const freeTimedProposal = timedProposal
+        && (!stepOf || Date.parse(timedProposal.endsAt) <= Date.parse(stepOf.endsAt))
         && dropHeldOverlaps([timedProposal], heldWeek, searchIds).length > 0
         ? timedProposal
         : null;
