@@ -5213,9 +5213,9 @@ export function createCustomerCardView(deps) {
         // backlog:acd136b3cd5d: «20 di 20» reads as if everything were
         // shown while a page is still hidden — a remainder that fits one
         // page names no counts, only the action.
-        const older = el('button', 'bo-scheda-older', rest <= TIMELINE_PAGE
-          ? 'Mostra precedenti'
-          : `Mostra precedenti · ${TIMELINE_PAGE} di ${rest}`);
+        // backlog:f733f95742a1: the button names how many entries are still
+        // hidden (never «20 di N»), and goes away when none are.
+        const older = el('button', 'bo-scheda-older', `Mostra precedenti (${rest})`);
         older.setAttribute('type', 'button');
         older.setAttribute('data-action', 'timeline-older');
         older.addEventListener('click', () => {
