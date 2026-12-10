@@ -552,6 +552,9 @@ export function buildDashboardModel(results, bundleRows, query, nowIso, channelO
   });
   const undatedOpen = sumRows(dated, (row) => isOpen(row) && monthOf(row['opportunity.expectedCloseDate']) === null);
 
+  const lostInPeriod = sumRows(dated, (row) => isLostValue(row['opportunity.stage']) && closedInPeriod(row));
+  const periodClosed = wonInPeriod.count + lostInPeriod.count;
+  const periodRate = periodClosed === 0 ? null : wonInPeriod.count / periodClosed;
   const periodLabel = formatMonth(query.period);
   const kpis = Object.freeze([
     Object.freeze({
@@ -561,7 +564,7 @@ export function buildDashboardModel(results, bundleRows, query, nowIso, channelO
       also: alsoIn(otherOpen),
     }),
     Object.freeze({
-      id: 'open-count', label: 'Preventivi aperti',
+      id: 'open-count', label: 'Offerte aperte',
       display: String(open.count),
       sub: formatMinor(open.minor, query.currency),
     }),
@@ -573,8 +576,12 @@ export function buildDashboardModel(results, bundleRows, query, nowIso, channelO
     }),
     Object.freeze({
       id: 'win-rate', label: 'Tasso di chiusura',
-      display: winRate === null ? 'n.d.' : `${Math.round(winRate * 100)}%`,
-      sub: `${plural(won.count, 'vinta', 'vinte')}, ${plural(lost.count, 'persa', 'perse')}`,
+      // backlog:3a0858397fc7: the card counts the closings of the chosen
+      // month, like the Team table; the lifetime rate stays the forecast's.
+      display: periodRate === null ? 'n.d.' : `${Math.round(periodRate * 100)}%`,
+      sub: periodClosed === 0
+        ? 'nessuna chiusura'
+        : `${plural(wonInPeriod.count, 'vinta', 'vinte')}, ${plural(lostInPeriod.count, 'persa', 'perse')}`,
     }),
     Object.freeze({
       id: 'closing-period', label: `In chiusura in ${periodLabel}`,

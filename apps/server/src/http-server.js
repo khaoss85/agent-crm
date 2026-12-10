@@ -31,6 +31,7 @@ import { compileReport, runReport } from '../../../packages/analytics/src/compil
 import {
   buildDashboardModel,
   dashboardSpecs,
+  formatMinor,
   parseDashboardQuery,
 } from '../../../packages/analytics/src/dashboard.js';
 import {
@@ -105,13 +106,12 @@ export function isResponseEnvelope(value) {
 /**
  * The summary's facts from a dashboard model (backlog:766e9cf9469e): the
  * same numbers the cards show — channel totals, funnel counts, forecast —
- * as short lines plus every integer the answer may echo. Pure, so the
- * route test pins the numbers without a model call. Exported for that
- * test: the allowlist must contain every integer the text renders,
- * otherwise the invented-number guard refuses faithful answers.
+ * as short lines plus the counts and currency amounts the answer may echo.
+ * Pure, so tests can pin the values without a model call.
  */
 export function reportingSummaryFacts(model) {
   const integers = [];
+  const amounts = [];
   // Review Muse rev-agent-crm-1163-abb9b6b317dc (P2): the allowlist holds
   // ONLY integers the text renders — count() never pushes, each push below
   // sits next to the line that renders the number. A bare 0 with no textual
@@ -152,27 +152,34 @@ export function reportingSummaryFacts(model) {
   const wonCount = team.reduce((sum, entry) => sum + count(entry?.wonCount), 0);
   const lostCount = team.reduce((sum, entry) => sum + count(entry?.lostCount), 0);
   const currency = typeof model?.currency === 'string' ? model.currency : 'EUR';
+  // Use the same major-unit display as Reporting. Keep monetary tokens
+  // separate from counts, including the decimal comma and currency.
+  /** @param {number} minor */
+  const displayAmount = (minor) => {
+    const display = formatMinor(minor, currency);
+    amounts.push(display);
+    return display;
+  };
   if (openCount + wonCount + lostCount > 0) {
-    const openMinor = team.reduce((sum, entry) => sum + (Number.isSafeInteger(entry?.openMinor) ? entry.openMinor : 0), 0);
-    if (team.some((entry) => Number.isSafeInteger(entry?.openMinor))) integers.push(openMinor);
+    const openAmounts = team.filter((entry) => count(entry?.openCount) > 0).map((entry) => entry.openMinor);
+    const openMinor = openCount > 0 && openAmounts.every(Number.isSafeInteger)
+      ? openAmounts.reduce((sum, amount) => sum + amount, 0)
+      : null;
+    const openValue = openMinor !== null && Number.isSafeInteger(openMinor) ? ` (${displayAmount(openMinor)})` : '';
     integers.push(openCount, wonCount, lostCount);
-    text.push(`Preventivi aperti: ${openCount} (${openMinor} ${currency}); vinte: ${wonCount}; perse: ${lostCount}.`);
+    text.push(`Preventivi aperti: ${openCount}${openValue}; vinte: ${wonCount}; perse: ${lostCount}.`);
   }
   const forecast = model?.forecast ?? null;
   if (forecast !== null && typeof forecast === 'object'
     && Number.isSafeInteger(forecast.targetMinor) && forecast.targetMinor > 0) {
-    integers.push(forecast.targetMinor);
-    if (Number.isSafeInteger(forecast.closedMinor) && Number.isSafeInteger(forecast.probableMinor)) {
-      // Review Muse rev-agent-crm-1163-abb9b6b317dc (P1): the rendered sum
-      // is a number of its own — allowlist it alongside the addends.
-      integers.push(forecast.closedMinor, forecast.probableMinor, forecast.closedMinor + forecast.probableMinor);
-      text.push(`Obiettivo ${forecast.targetMinor} ${currency}; chiuse e probabili ${forecast.closedMinor + forecast.probableMinor}.`);
-    } else {
-      text.push(`Obiettivo ${forecast.targetMinor} ${currency}.`);
-    }
+    const target = displayAmount(forecast.targetMinor);
+    const combined = forecast.closedMinor + forecast.probableMinor;
+    const forecastValue = Number.isSafeInteger(forecast.closedMinor) && Number.isSafeInteger(forecast.probableMinor)
+      && Number.isSafeInteger(combined) ? `; chiuse e probabili ${displayAmount(combined)}` : '';
+    text.push(`Obiettivo ${target}${forecastValue}.`);
   }
   return {
-    facts: { text, integers },
+    facts: { text, integers, amounts },
     counts: {
       customersTotal: total,
       openCount,
@@ -2345,9 +2352,14 @@ export function buildRouter(app) {
     const model = await readReportingDashboardModel(app, query);
     const { facts, counts } = reportingSummaryFacts(model);
     if (!reportingSummaryHasData(counts)) return { lines: null, reason: 'empty' };
+    // The pilot composes the llm package as `completeAssistantCall` (same
+    // request shape, same gate/caps/audit), not `completeLlmCall`: use the
+    // first one the composition holds (backlog:766e9cf9469e, 2nd return).
     const complete = typeof app.completeLlmCall === 'function'
       ? (request) => app.completeLlmCall(request)
-      : null;
+      : typeof app.completeAssistantCall === 'function'
+        ? (request) => app.completeAssistantCall(request)
+        : null;
     // Voce 5c9e006a: the caller organization comes from the verified
     // identity, never the body — spend on another organization's space
     // refuses inside `complete` before any provider is touched.

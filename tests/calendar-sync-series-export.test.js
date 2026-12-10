@@ -325,3 +325,80 @@ test('pushSeries under a foreign or revoked grant refuses before any provider ca
   );
   assert.equal(ctx.provider.eventCount(CAL), 0);
 });
+
+test('solo questo: la riga con legame Google è 409 prima di scrivere; ambito largo è 409 prima di leggere (backlog:6acf0a73bfc3)', async (t) => {
+  const { bookAppointment, cancelAppointment, rescheduleAppointment } = await import('../packages/appointments/src/appointments.js');
+  const ctx = setup();
+  t.after(() => ctx.close());
+  const appointmentContext = {
+    modules: ctx.modules,
+    actor: ACTOR,
+    consumer: 'host',
+    now: () => new Date(T0).toISOString(),
+  };
+  const { occurrences } = await bookAppointment(appointmentContext, {
+    sourceKey: 'fixture:series-solo-questo',
+    subject: SUBJECT,
+    teamMemberId: MEMBER,
+    ...SERVICE,
+    startsAt: '2026-10-21T09:00:00.000Z',
+    endsAt: '2026-10-21T10:00:00.000Z',
+    source: { package: 'host', action: 'book' },
+    recurrence: { kind: 'weekly', count: 4 },
+  });
+  const [head, sibling] = occurrences;
+  const exported = await ctx.sync.pushSeries(CAL, head.sourceKey, { recurrence: WEEKLY4 });
+  assert.equal(exported.status, 'exported');
+  const pushes = [];
+  const reads = [];
+  const calendarSync = {
+    async readAppointmentDetail(args) {
+      reads.push(args.id);
+      return ctx.sync.readAppointmentDetail(args);
+    },
+    async pushAppointment(calendarId, sourceKey, options) {
+      pushes.push([calendarId, sourceKey]);
+      return ctx.sync.pushAppointment(calendarId, sourceKey, options);
+    },
+  };
+  const untouched = () => {
+    assert.equal(ctx.appointmentRows().length, 4);
+    assert.ok(ctx.appointmentRows().every(({ status }) => status === 'booked'));
+    assert.notEqual(ctx.provider.getEvent(CAL, exported.eventId).status, 'cancelled');
+    assert.deepEqual(pushes, []);
+  };
+  // The head carries the link: «solo questo» is refused, grid and Google unchanged.
+  await assert.rejects(
+    cancelAppointment({ ...appointmentContext, calendarSync }, { id: head.id, scope: 'single', spaceId: 'fixture-space', reason: 'r' }),
+    (error) => error.status === 409 && error.code === 'APPOINTMENTS_SERIES_SCOPE_GOOGLE',
+  );
+  await assert.rejects(
+    rescheduleAppointment({ ...appointmentContext, calendarSync }, {
+      id: head.id, scope: 'single', spaceId: 'fixture-space',
+      startsAt: '2026-10-22T09:00:00.000Z', endsAt: '2026-10-22T10:00:00.000Z',
+    }),
+    (error) => error.status === 409 && error.code === 'APPOINTMENTS_SERIES_SCOPE_GOOGLE',
+  );
+  untouched();
+  // Wide scopes refuse before any read of the row or its siblings.
+  reads.length = 0;
+  for (const scope of ['following', 'all']) {
+    await assert.rejects(
+      cancelAppointment({ ...appointmentContext, calendarSync }, { id: sibling.id, scope, spaceId: 'fixture-space', reason: 'r' }),
+      (error) => error.status === 409 && error.code === 'APPOINTMENTS_SERIES_SCOPE_WIDE',
+    );
+    await assert.rejects(
+      rescheduleAppointment({ ...appointmentContext, calendarSync }, {
+        id: sibling.id, scope, spaceId: 'fixture-space',
+        startsAt: '2026-10-29T09:00:00.000Z', endsAt: '2026-10-29T10:00:00.000Z',
+      }),
+      (error) => error.status === 409 && error.code === 'APPOINTMENTS_SERIES_SCOPE_WIDE',
+    );
+  }
+  assert.deepEqual(reads, []);
+  untouched();
+  // A row with no link is cancelled alone, locally, with no Google write.
+  await cancelAppointment({ ...appointmentContext, calendarSync }, { id: sibling.id, scope: 'single', spaceId: 'fixture-space', reason: 'r' });
+  assert.deepEqual(ctx.appointmentRows().map(({ status }) => status).sort(), ['booked', 'booked', 'booked', 'cancelled']);
+  assert.deepEqual(pushes, []);
+});

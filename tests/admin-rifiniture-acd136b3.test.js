@@ -135,6 +135,21 @@ test('acd136b3cd5d: «Mostra precedenti» conta solo oltre la pagina e sparisce 
   assert.equal(olderButton(mount), undefined, 'nessun bottone quando tutto è mostrato');
 });
 
+for (const total of [21, 39]) {
+  test(`f733f95742a1: con ${total} voci il pulsante non mostra «20 di 20»/«1 di 1» e sparisce a tutto mostrato`, async () => {
+    const items = Array.from({ length: total }, (_, index) => message(index + 1));
+    const mount = await renderCard(stubClient({ entries: items }));
+    const shown = () => timelineList(mount).findAll('div')
+      .filter((node) => typeof node.getAttribute('data-entry') === 'string' && node.getAttribute('data-entry') !== '');
+    assert.equal(shown().length, 20, 'una pagina alla volta');
+    assert.equal(olderButton(mount).textContent, 'Mostra precedenti', 'il resto entra in una pagina: nessun conteggio');
+    olderButton(mount).dispatch('click');
+    await flush(4);
+    assert.equal(shown().length, total, 'tutte le voci a schermo');
+    assert.equal(olderButton(mount), undefined, 'nessun pulsante quando non resta nulla');
+  });
+}
+
 function renderSidebarShell() {
   const doc = createFakeDocument();
   const sidebar = createMount();

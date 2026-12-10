@@ -1,14 +1,14 @@
 {
   "claimsContract": 2,
-  "$comment": "The only sentences any public asset may assert about what this framework does. AGENTS.md: 'every claim in the docs, the ADR, the PR body and the JTBD matrix traces to a merged test \u2014 a capability and its limitation are stated in the same breath.' This file extends that rule to marketing. Templates reference claims by id ({{claim:C-01}}); `npm run site:check` fails the build if a claim is missing evidence, missing a limitation, references a file that does not exist, or is defined and never used. Contract 2 (ADR-027): measuredAgainst additionally requires testFiles and testsTree, and no claim, limitation or repoFact may type an exact test count \u2014 the one number lives in measuredAgainst and reaches a page as {{measured.tests}}.",
+  "$comment": "The only sentences any public asset may assert about what this framework does. AGENTS.md: 'every claim in the docs, the ADR, the PR body and the JTBD matrix traces to a merged test — a capability and its limitation are stated in the same breath.' This file extends that rule to marketing. Templates reference claims by id ({{claim:C-01}}); `npm run site:check` fails the build if a claim is missing evidence, missing a limitation, references a file that does not exist, or is defined and never used. Contract 2 (ADR-027): measuredAgainst additionally requires testFiles and testsTree, and no claim, limitation or repoFact may type an exact test count — the one number lives in measuredAgainst and reaches a page as {{measured.tests}}.",
   "measuredAgainst": {
-    "date": "2026-09-29",
-    "sha": "eacce47",
-    "command": "npm run verify",
-    "tests": 2413,
+    "date": "2026-12-01",
+    "sha": "9be9894",
+    "command": "npm run measure",
+    "tests": 7974,
     "failures": 0,
-    "testFiles": 204,
-    "testsTree": "1113cd908e60afb159f8259ce092529de90e08c8",
+    "testFiles": 688,
+    "testsTree": "f17098cc34e7c2ee2bd17626206c6e53be878aad",
     "files": {
       "tests/action-contract.test.js": {
         "tests": 12
@@ -16,20 +16,326 @@
       "tests/action-runtime-semantics.test.js": {
         "tests": 6
       },
+      "tests/action-trace-redact-postgresql.test.js": {
+        "tests": 1
+      },
       "tests/actor-fails-closed.test.js": {
         "tests": 8
       },
       "tests/admin-actions.test.js": {
+        "tests": 9
+      },
+      "tests/admin-actor-label-cure.test.js": {
+        "tests": 5
+      },
+      "tests/admin-agenti-c9c266c3-cure.test.js": {
+        "tests": 1
+      },
+      "tests/admin-agenti-card.test.js": {
+        "tests": 4
+      },
+      "tests/admin-agenti-catalogo-ritira.test.js": {
+        "tests": 3
+      },
+      "tests/admin-agenti-form-browser.test.js": {
+        "tests": 1
+      },
+      "tests/admin-agenti-modifica.test.js": {
+        "tests": 26
+      },
+      "tests/admin-agenti-nuovo.test.js": {
+        "tests": 14
+      },
+      "tests/admin-agenti-reporting-776-repro.test.js": {
+        "tests": 2
+      },
+      "tests/admin-agenti-retire-busy.test.js": {
+        "tests": 4
+      },
+      "tests/admin-agenti.test.js": {
+        "tests": 46
+      },
+      "tests/admin-appointment-panel.test.js": {
+        "tests": 21
+      },
+      "tests/admin-assistant-cmdk-room-browser.test.js": {
+        "tests": 2
+      },
+      "tests/admin-assistant-pausa-affida.test.js": {
+        "tests": 5
+      },
+      "tests/admin-assistant-stati.test.js": {
+        "tests": 7
+      },
+      "tests/admin-assistant-topbar.test.js": {
+        "tests": 7
+      },
+      "tests/admin-assistant.test.js": {
+        "tests": 94
+      },
+      "tests/admin-assistente-shots.test.js": {
+        "tests": 2
+      },
+      "tests/admin-authority-tokens.test.js": {
+        "tests": 4
+      },
+      "tests/admin-base-path.test.js": {
+        "tests": 3
+      },
+      "tests/admin-bo-bundle.test.js": {
+        "tests": 9
+      },
+      "tests/admin-bo-human-errors.test.js": {
+        "tests": 25
+      },
+      "tests/admin-bo-write-answer.test.js": {
+        "tests": 3
+      },
+      "tests/admin-bo-write-errors.test.js": {
+        "tests": 11
+      },
+      "tests/admin-calendario-134f3ed7-cura.test.js": {
+        "tests": 4
+      },
+      "tests/admin-calendario-134f3ed7-senza-id.test.js": {
+        "tests": 2
+      },
+      "tests/admin-calendario-1e339303-cura.test.js": {
+        "tests": 3
+      },
+      "tests/admin-calendario-ai-spenta.test.js": {
+        "tests": 5
+      },
+      "tests/admin-calendario-annulla.test.js": {
+        "tests": 18
+      },
+      "tests/admin-calendario-avatar-fit.test.js": {
+        "tests": 3
+      },
+      "tests/admin-calendario-conferma-chiude.test.js": {
+        "tests": 5
+      },
+      "tests/admin-calendario-conferma-chiusa.test.js": {
+        "tests": 2
+      },
+      "tests/admin-calendario-default-slot.test.js": {
+        "tests": 5
+      },
+      "tests/admin-calendario-f6b9d189-segue.test.js": {
+        "tests": 4
+      },
+      "tests/admin-calendario-fissa-frase-cliente.test.js": {
+        "tests": 13
+      },
+      "tests/admin-calendario-fissa-frase-nome.test.js": {
+        "tests": 5
+      },
+      "tests/admin-calendario-fissa-frase-omonimi.test.js": {
+        "tests": 2
+      },
+      "tests/admin-calendario-focus.test.js": {
+        "tests": 2
+      },
+      "tests/admin-calendario-form.test.js": {
+        "tests": 27
+      },
+      "tests/admin-calendario-frase-ora.test.js": {
+        "tests": 10
+      },
+      "tests/admin-calendario-frase-pending.test.js": {
+        "tests": 17
+      },
+      "tests/admin-calendario-luogo-wire.test.js": {
+        "tests": 4
+      },
+      "tests/admin-calendario-luogo.test.js": {
+        "tests": 7
+      },
+      "tests/admin-calendario-popover.test.js": {
+        "tests": 11
+      },
+      "tests/admin-calendario-prototipo.test.js": {
+        "tests": 10
+      },
+      "tests/admin-calendario-provider-ritenta.test.js": {
+        "tests": 5
+      },
+      "tests/admin-calendario-race.test.js": {
+        "tests": 2
+      },
+      "tests/admin-calendario-reschedule.test.js": {
+        "tests": 23
+      },
+      "tests/admin-calendario-ricerca-debounce.test.js": {
+        "tests": 6
+      },
+      "tests/admin-calendario-ricerca.test.js": {
+        "tests": 4
+      },
+      "tests/admin-calendario-ricorrenza.test.js": {
+        "tests": 6
+      },
+      "tests/admin-calendario-routes.test.js": {
+        "tests": 12
+      },
+      "tests/admin-calendario-scope.test.js": {
+        "tests": 7
+      },
+      "tests/admin-calendario-shots-pair.test.js": {
+        "tests": 1
+      },
+      "tests/admin-calendario-shots.test.js": {
+        "tests": 2
+      },
+      "tests/admin-calendario-visibility.test.js": {
+        "tests": 5
+      },
+      "tests/admin-calendario.test.js": {
+        "tests": 184
+      },
+      "tests/admin-catalog-shots.test.js": {
+        "tests": 0
+      },
+      "tests/admin-catalog.test.js": {
+        "tests": 55
+      },
+      "tests/admin-channel-state.test.js": {
         "tests": 8
+      },
+      "tests/admin-channel-sync-shared.test.js": {
+        "tests": 4
+      },
+      "tests/admin-channels-count.test.js": {
+        "tests": 1
+      },
+      "tests/admin-client-noslash-regex.test.js": {
+        "tests": 1
+      },
+      "tests/admin-cliente-nuovo.test.js": {
+        "tests": 63
+      },
+      "tests/admin-clienti-phone.test.js": {
+        "tests": 5
+      },
+      "tests/admin-clienti-pipeline-telefono.test.js": {
+        "tests": 2
+      },
+      "tests/admin-clienti.test.js": {
+        "tests": 84
+      },
+      "tests/admin-cmdk-agenti.test.js": {
+        "tests": 7
+      },
+      "tests/admin-cmdk.test.js": {
+        "tests": 22
+      },
+      "tests/admin-composer-layout-browser.test.js": {
+        "tests": 2
+      },
+      "tests/admin-connector-detail.test.js": {
+        "tests": 31
+      },
+      "tests/admin-connectors.test.js": {
+        "tests": 25
       },
       "tests/admin-contracts.test.js": {
         "tests": 8
       },
       "tests/admin-core.test.js": {
-        "tests": 9
+        "tests": 22
+      },
+      "tests/admin-crumb-customer.test.js": {
+        "tests": 4
+      },
+      "tests/admin-cta-busy.test.js": {
+        "tests": 15
+      },
+      "tests/admin-custom-fields.test.js": {
+        "tests": 15
+      },
+      "tests/admin-customer-card-06457e5c.test.js": {
+        "tests": 11
+      },
+      "tests/admin-customer-card-429-retry.test.js": {
+        "tests": 4
+      },
+      "tests/admin-customer-card-9b28b3bc.test.js": {
+        "tests": 5
+      },
+      "tests/admin-customer-card-archivia-91c92940.test.js": {
+        "tests": 21
+      },
+      "tests/admin-customer-card-calls-source.test.js": {
+        "tests": 3
+      },
+      "tests/admin-customer-card-email-no-number-28511aa43cc7.test.js": {
+        "tests": 2
+      },
+      "tests/admin-customer-card-enrichment-extract.test.js": {
+        "tests": 18
+      },
+      "tests/admin-customer-card-field-clear.test.js": {
+        "tests": 3
+      },
+      "tests/admin-customer-card-firma.test.js": {
+        "tests": 10
+      },
+      "tests/admin-customer-card-first-paint.test.js": {
+        "tests": 12
+      },
+      "tests/admin-customer-card-history-keep.test.js": {
+        "tests": 2
+      },
+      "tests/admin-customer-card-menu-focus-818092e31a15.test.js": {
+        "tests": 4
+      },
+      "tests/admin-customer-card-note-change.test.js": {
+        "tests": 41
+      },
+      "tests/admin-customer-card-note.test.js": {
+        "tests": 13
+      },
+      "tests/admin-customer-card-offerta-scheletro-4cfa30c164ca.test.js": {
+        "tests": 2
+      },
+      "tests/admin-customer-card-persona-azienda-offerte-4ec1fe6d.test.js": {
+        "tests": 4
+      },
+      "tests/admin-customer-card-phone-call.test.js": {
+        "tests": 34
+      },
+      "tests/admin-customer-card-profilo-lento-c61b882b.test.js": {
+        "tests": 3
+      },
+      "tests/admin-customer-card-read-priority.test.js": {
+        "tests": 3
+      },
+      "tests/admin-customer-card-refresh.test.js": {
+        "tests": 12
+      },
+      "tests/admin-customer-card-scheletro-fantasma-4cfa30c164ca.test.js": {
+        "tests": 5
+      },
+      "tests/admin-customer-card-shots.test.js": {
+        "tests": 0
+      },
+      "tests/admin-customer-card-timeline-grow.test.js": {
+        "tests": 2
+      },
+      "tests/admin-customer-card-voice-note.test.js": {
+        "tests": 20
+      },
+      "tests/admin-customer-card-whatsapp-missing-number.test.js": {
+        "tests": 4
+      },
+      "tests/admin-customer-card.test.js": {
+        "tests": 281
       },
       "tests/admin-customer-data.test.js": {
-        "tests": 9
+        "tests": 10
+      },
+      "tests/admin-customer-profile-route.test.js": {
+        "tests": 4
       },
       "tests/admin-delivery-change.test.js": {
         "tests": 23
@@ -37,50 +343,440 @@
       "tests/admin-delivery.test.js": {
         "tests": 5
       },
+      "tests/admin-draft-keep.test.js": {
+        "tests": 5
+      },
+      "tests/admin-import-clienti.test.js": {
+        "tests": 17
+      },
+      "tests/admin-import-file.test.js": {
+        "tests": 11
+      },
+      "tests/admin-italian-formats.test.js": {
+        "tests": 12
+      },
+      "tests/admin-known-names.test.js": {
+        "tests": 3
+      },
+      "tests/admin-layout-1280.test.js": {
+        "tests": 3
+      },
       "tests/admin-lifecycle.test.js": {
         "tests": 16
+      },
+      "tests/admin-login.test.js": {
+        "tests": 22
       },
       "tests/admin-marketing.test.js": {
         "tests": 7
       },
-      "tests/admin-modules.test.js": {
+      "tests/admin-member-label.test.js": {
+        "tests": 6
+      },
+      "tests/admin-message-preview-lista.test.js": {
+        "tests": 6
+      },
+      "tests/admin-message-preview-seguito.test.js": {
+        "tests": 9
+      },
+      "tests/admin-message-preview.test.js": {
         "tests": 15
       },
-      "tests/admin-pipeline.test.js": {
+      "tests/admin-modules.test.js": {
+        "tests": 24
+      },
+      "tests/admin-mount-async-schema.test.js": {
+        "tests": 3
+      },
+      "tests/admin-navigation-browser.test.js": {
+        "tests": 0
+      },
+      "tests/admin-navigation-loading.test.js": {
+        "tests": 13
+      },
+      "tests/admin-navigation.test.js": {
         "tests": 8
       },
-      "tests/admin-quotes.test.js": {
+      "tests/admin-navigazione-ux.test.js": {
+        "tests": 14
+      },
+      "tests/admin-note-author-cure.test.js": {
+        "tests": 3
+      },
+      "tests/admin-nuova-offerta-manuale.test.js": {
+        "tests": 4
+      },
+      "tests/admin-nuova-offerta.test.js": {
+        "tests": 3
+      },
+      "tests/admin-offer-compose-handoff.test.js": {
         "tests": 7
+      },
+      "tests/admin-offer-open-link.test.js": {
+        "tests": 4
+      },
+      "tests/admin-offer-panel.test.js": {
+        "tests": 31
+      },
+      "tests/admin-offer-share-link.test.js": {
+        "tests": 14
+      },
+      "tests/admin-offer.test.js": {
+        "tests": 59
+      },
+      "tests/admin-offerta-preventivo-bfc070243427.test.js": {
+        "tests": 18
+      },
+      "tests/admin-offerta-preventivo-repro.test.js": {
+        "tests": 4
+      },
+      "tests/admin-oggi-commitments.test.js": {
+        "tests": 7
+      },
+      "tests/admin-oggi-corrispondenti.test.js": {
+        "tests": 5
+      },
+      "tests/admin-oggi-first-paint.test.js": {
+        "tests": 2
+      },
+      "tests/admin-oggi-inbox-names.test.js": {
+        "tests": 7
+      },
+      "tests/admin-oggi-segnali.test.js": {
+        "tests": 12
+      },
+      "tests/admin-oggi-spazio-5fc67091.test.js": {
+        "tests": 5
+      },
+      "tests/admin-oggi-ux.test.js": {
+        "tests": 39
+      },
+      "tests/admin-oggi.test.js": {
+        "tests": 100
+      },
+      "tests/admin-personalizzazione.test.js": {
+        "tests": 43
+      },
+      "tests/admin-phone-b5.test.js": {
+        "tests": 4
+      },
+      "tests/admin-pipeline-attesa.test.js": {
+        "tests": 5
+      },
+      "tests/admin-pipeline-card.test.js": {
+        "tests": 8
+      },
+      "tests/admin-pipeline-contatori.test.js": {
+        "tests": 4
+      },
+      "tests/admin-pipeline-drag-panel.test.js": {
+        "tests": 25
+      },
+      "tests/admin-pipeline-feedback.test.js": {
+        "tests": 9
+      },
+      "tests/admin-pipeline-lista.test.js": {
+        "tests": 9
+      },
+      "tests/admin-pipeline-panel-focus-browser.test.js": {
+        "tests": 1
+      },
+      "tests/admin-pipeline-panel-room-browser.test.js": {
+        "tests": 1
+      },
+      "tests/admin-pipeline-panel-room.test.js": {
+        "tests": 2
+      },
+      "tests/admin-pipeline-panel-width.test.js": {
+        "tests": 2
+      },
+      "tests/admin-pipeline-pending.test.js": {
+        "tests": 6
+      },
+      "tests/admin-pipeline-positions-web.test.js": {
+        "tests": 21
+      },
+      "tests/admin-pipeline-riprova.test.js": {
+        "tests": 10
+      },
+      "tests/admin-pipeline-toast.test.js": {
+        "tests": 12
+      },
+      "tests/admin-pipeline.test.js": {
+        "tests": 60
+      },
+      "tests/admin-prefill.test.js": {
+        "tests": 8
+      },
+      "tests/admin-profilo-focus-repro-34f7fb85.test.js": {
+        "tests": 1
+      },
+      "tests/admin-profilo-nome-ovunque.test.js": {
+        "tests": 3
+      },
+      "tests/admin-profilo-pulsante-4cfa30c164ca.test.js": {
+        "tests": 2
+      },
+      "tests/admin-profilo-shell-nome.test.js": {
+        "tests": 2
+      },
+      "tests/admin-profilo.test.js": {
+        "tests": 24
+      },
+      "tests/admin-quotes.test.js": {
+        "tests": 50
+      },
+      "tests/admin-reporting-dashboard.test.js": {
+        "tests": 56
+      },
+      "tests/admin-reporting-shots-pair.test.js": {
+        "tests": 1
+      },
+      "tests/admin-reporting.test.js": {
+        "tests": 15
+      },
+      "tests/admin-rifiniture-acd136b3.test.js": {
+        "tests": 5
+      },
+      "tests/admin-route-unknown.test.js": {
+        "tests": 3
+      },
+      "tests/admin-scheda-dettagli-saved.test.js": {
+        "tests": 2
+      },
+      "tests/admin-scheda-invio-offerta.test.js": {
+        "tests": 4
+      },
+      "tests/admin-scheda-offerta-dffa472d.test.js": {
+        "tests": 3
+      },
+      "tests/admin-scheda-share-link.test.js": {
+        "tests": 2
+      },
+      "tests/admin-schema-cache-gate.test.js": {
+        "tests": 1
+      },
+      "tests/admin-schema-cache.test.js": {
+        "tests": 14
+      },
+      "tests/admin-sequenze-routes.test.js": {
+        "tests": 4
+      },
+      "tests/admin-sequenze-shots.test.js": {
+        "tests": 0
+      },
+      "tests/admin-sequenze.test.js": {
+        "tests": 50
       },
       "tests/admin-service.test.js": {
         "tests": 27
       },
-      "tests/admin-signature.test.js": {
+      "tests/admin-session-lost.test.js": {
         "tests": 5
+      },
+      "tests/admin-settings-fixcount-797922a0.test.js": {
+        "tests": 5
+      },
+      "tests/admin-settings-sottotitolo.test.js": {
+        "tests": 2
+      },
+      "tests/admin-shell-e1b3d56730fa.test.js": {
+        "tests": 2
+      },
+      "tests/admin-shell-ecb26347d12c.test.js": {
+        "tests": 2
+      },
+      "tests/admin-shell-identity-shots.test.js": {
+        "tests": 3
+      },
+      "tests/admin-shell-live-region.test.js": {
+        "tests": 2
+      },
+      "tests/admin-shell-mount.test.js": {
+        "tests": 28
+      },
+      "tests/admin-shell-origin.test.js": {
+        "tests": 2
+      },
+      "tests/admin-shell-session.test.js": {
+        "tests": 9
+      },
+      "tests/admin-shell-telefono.test.js": {
+        "tests": 15
+      },
+      "tests/admin-shell.test.js": {
+        "tests": 70
+      },
+      "tests/admin-signature.test.js": {
+        "tests": 6
+      },
+      "tests/admin-skill-detail-shots.test.js": {
+        "tests": 2
+      },
+      "tests/admin-skill-detail.test.js": {
+        "tests": 17
+      },
+      "tests/admin-space-waking.test.js": {
+        "tests": 12
+      },
+      "tests/admin-spazi-accessi-focus-4cfa30c164ca.test.js": {
+        "tests": 2
+      },
+      "tests/admin-spazi-accessi-shots.test.js": {
+        "tests": 0
+      },
+      "tests/admin-spazi-accessi-summary.test.js": {
+        "tests": 5
+      },
+      "tests/admin-spazi-accessi.test.js": {
+        "tests": 107
       },
       "tests/admin-spine.test.js": {
         "tests": 13
       },
+      "tests/admin-squadre.test.js": {
+        "tests": 5
+      },
+      "tests/admin-stato-sync-shots.test.js": {
+        "tests": 1
+      },
+      "tests/admin-styles-balance.test.js": {
+        "tests": 2
+      },
+      "tests/admin-sync-browser.test.js": {
+        "tests": 0
+      },
+      "tests/admin-sync-calendar-pulled.test.js": {
+        "tests": 5
+      },
+      "tests/admin-sync-canali-fonte-unica.test.js": {
+        "tests": 4
+      },
+      "tests/admin-sync.test.js": {
+        "tests": 66
+      },
+      "tests/admin-team-doppione-calendario.test.js": {
+        "tests": 2
+      },
+      "tests/admin-team-duplicate-access.test.js": {
+        "tests": 3
+      },
+      "tests/admin-team-people.test.js": {
+        "tests": 27
+      },
+      "tests/admin-ui-system.test.js": {
+        "tests": 10
+      },
+      "tests/admin-version.test.js": {
+        "tests": 22
+      },
+      "tests/admin-wake-retry.test.js": {
+        "tests": 11
+      },
+      "tests/admin-wake.test.js": {
+        "tests": 12
+      },
       "tests/admin-work.test.js": {
-        "tests": 17
+        "tests": 18
+      },
+      "tests/admin-write-gate.test.js": {
+        "tests": 2
       },
       "tests/agent-tool-selection-contract.test.js": {
         "tests": 28
       },
+      "tests/agent-tool-selection-docs-ids.test.js": {
+        "tests": 1
+      },
+      "tests/agent-tool-selection-heredoc-guard.test.js": {
+        "tests": 1
+      },
       "tests/agent-tool-selection-prompts.test.js": {
-        "tests": 31
+        "tests": 30
       },
       "tests/agent-tool-selection-scoring.test.js": {
-        "tests": 67
+        "tests": 46
+      },
+      "tests/agents-commitments.test.js": {
+        "tests": 14
+      },
+      "tests/agents-create-race.test.js": {
+        "tests": 3
+      },
+      "tests/agents-facade-savepoint.test.js": {
+        "tests": 2
+      },
+      "tests/agents-outreach.test.js": {
+        "tests": 9
+      },
+      "tests/agents-routes.test.js": {
+        "tests": 8
+      },
+      "tests/agents-squadre.test.js": {
+        "tests": 17
+      },
+      "tests/agents-teammate.test.js": {
+        "tests": 35
+      },
+      "tests/agents-update-guards.test.js": {
+        "tests": 4
       },
       "tests/analytics-pipeline-metrics.test.js": {
         "tests": 6
       },
       "tests/api.test.js": {
-        "tests": 1
+        "tests": 3
       },
       "tests/app-inspect.test.js": {
         "tests": 27
+      },
+      "tests/apply-ci-measurement.test.js": {
+        "tests": 8
+      },
+      "tests/appointment-cancel.test.js": {
+        "tests": 16
+      },
+      "tests/appointment-generic-filter-oracle.test.js": {
+        "tests": 1
+      },
+      "tests/appointment-generic-mutation-privacy.test.js": {
+        "tests": 4
+      },
+      "tests/appointment-location-read.test.js": {
+        "tests": 2
+      },
+      "tests/appointment-location.test.js": {
+        "tests": 10
+      },
+      "tests/appointment-private-oracle.test.js": {
+        "tests": 2
+      },
+      "tests/appointment-reminders.test.js": {
+        "tests": 18
+      },
+      "tests/appointment-reschedule.test.js": {
+        "tests": 17
+      },
+      "tests/appointment-team-week-location.test.js": {
+        "tests": 2
+      },
+      "tests/appointment-team-week.test.js": {
+        "tests": 20
+      },
+      "tests/appointment-visibility.test.js": {
+        "tests": 7
+      },
+      "tests/appointments-booking-flow.test.js": {
+        "tests": 64
+      },
+      "tests/appointments-e2e.test.js": {
+        "tests": 4
+      },
+      "tests/appointments-model.test.js": {
+        "tests": 28
+      },
+      "tests/appointments-recurrence.test.js": {
+        "tests": 44
       },
       "tests/async-record-modules-packages.test.js": {
         "tests": 2
@@ -89,7 +785,7 @@
         "tests": 2
       },
       "tests/async-record-modules.test.js": {
-        "tests": 4
+        "tests": 5
       },
       "tests/benchmark-harness.test.js": {
         "tests": 13
@@ -97,23 +793,218 @@
       "tests/benchmark-scorer.test.js": {
         "tests": 15
       },
+      "tests/bo-reference.test.js": {
+        "tests": 4
+      },
+      "tests/bo-shots-proof.test.js": {
+        "tests": 10
+      },
+      "tests/bo-shots-real-time.test.js": {
+        "tests": 5
+      },
+      "tests/bo-shots-stall.test.js": {
+        "tests": 4
+      },
+      "tests/bo-shots.test.js": {
+        "tests": 31
+      },
+      "tests/bundle-lifecycle.test.js": {
+        "tests": 11
+      },
+      "tests/calendar-grant.test.js": {
+        "tests": 22
+      },
+      "tests/calendar-sync-attendees.test.js": {
+        "tests": 3
+      },
+      "tests/calendar-sync-detail.test.js": {
+        "tests": 7
+      },
+      "tests/calendar-sync-external-trace.test.js": {
+        "tests": 5
+      },
+      "tests/calendar-sync-http.test.js": {
+        "tests": 13
+      },
+      "tests/calendar-sync-series-export.test.js": {
+        "tests": 11
+      },
+      "tests/calendar-sync.test.js": {
+        "tests": 42
+      },
+      "tests/call-intelligence.test.js": {
+        "tests": 23
+      },
+      "tests/call-retention-sweep.test.js": {
+        "tests": 4
+      },
+      "tests/canonical-link-module.test.js": {
+        "tests": 1
+      },
+      "tests/channel-connection-module.test.js": {
+        "tests": 1
+      },
+      "tests/channel-dead-letter-module.test.js": {
+        "tests": 1
+      },
+      "tests/channel-import-outcome-module.test.js": {
+        "tests": 1
+      },
+      "tests/channel-import-state-module.test.js": {
+        "tests": 1
+      },
+      "tests/channel-inbox-event-module.test.js": {
+        "tests": 1
+      },
+      "tests/channels-calendar.test.js": {
+        "tests": 4
+      },
+      "tests/channels-composer-text-limits.test.js": {
+        "tests": 32
+      },
+      "tests/channels-composer-timeline.test.js": {
+        "tests": 10
+      },
+      "tests/channels-connection-grant.test.js": {
+        "tests": 6
+      },
+      "tests/channels-connection-upgrade.test.js": {
+        "tests": 1
+      },
+      "tests/channels-contract.test.js": {
+        "tests": 16
+      },
+      "tests/channels-failed-timeline.test.js": {
+        "tests": 3
+      },
+      "tests/channels-gmail-http.test.js": {
+        "tests": 15
+      },
+      "tests/channels-gmail.test.js": {
+        "tests": 15
+      },
+      "tests/channels-google-grant.test.js": {
+        "tests": 3
+      },
+      "tests/channels-import-reconcile.test.js": {
+        "tests": 2
+      },
+      "tests/channels-initial-import.test.js": {
+        "tests": 20
+      },
+      "tests/channels-instagram.test.js": {
+        "tests": 14
+      },
+      "tests/channels-messenger.test.js": {
+        "tests": 12
+      },
+      "tests/channels-meta-webhook.test.js": {
+        "tests": 10
+      },
+      "tests/channels-operations.test.js": {
+        "tests": 32
+      },
+      "tests/channels-package-edge.test.js": {
+        "tests": 3
+      },
+      "tests/channels-reply.test.js": {
+        "tests": 21
+      },
+      "tests/channels-site-form.test.js": {
+        "tests": 4
+      },
+      "tests/channels-space-digit-id.test.js": {
+        "tests": 3
+      },
+      "tests/channels-stripe.test.js": {
+        "tests": 5
+      },
+      "tests/channels-sync-activity-calendar-pulled.test.js": {
+        "tests": 7
+      },
+      "tests/channels-sync-activity.test.js": {
+        "tests": 8
+      },
+      "tests/channels-sync-state.test.js": {
+        "tests": 6
+      },
+      "tests/channels-telegram.test.js": {
+        "tests": 8
+      },
+      "tests/channels-tiktok.test.js": {
+        "tests": 5
+      },
+      "tests/channels-voice.test.js": {
+        "tests": 4
+      },
+      "tests/channels-whatsapp-composer-window.test.js": {
+        "tests": 9
+      },
+      "tests/channels-whatsapp.test.js": {
+        "tests": 21
+      },
       "tests/characterization/commercial-characterization.test.js": {
-        "tests": 24
+        "tests": 25
       },
       "tests/characterization/intelligence-characterization.test.js": {
-        "tests": 29
+        "tests": 30
+      },
+      "tests/characterization/realign-source.test.js": {
+        "tests": 8
       },
       "tests/characterization/signature-characterization.test.js": {
-        "tests": 23
+        "tests": 24
+      },
+      "tests/characterization/source-drift.test.js": {
+        "tests": 8
       },
       "tests/characterization/source-scan.test.js": {
         "tests": 9
+      },
+      "tests/check-syntax.test.js": {
+        "tests": 5
+      },
+      "tests/child-exit-hang-guard.test.js": {
+        "tests": 12
+      },
+      "tests/ci-clean-checkout.test.js": {
+        "tests": 8
+      },
+      "tests/ci-fast-busy.test.js": {
+        "tests": 11
+      },
+      "tests/ci-fast-cure.test.js": {
+        "tests": 6
+      },
+      "tests/ci-heavy.test.js": {
+        "tests": 7
+      },
+      "tests/ci-measure-guard.test.js": {
+        "tests": 14
+      },
+      "tests/ci-measurement-age.test.js": {
+        "tests": 8
+      },
+      "tests/ci-pilot-browser-provision.test.js": {
+        "tests": 4
+      },
+      "tests/ci-pilot-browser-skip.test.js": {
+        "tests": 2
+      },
+      "tests/ci-touched-tests.test.js": {
+        "tests": 124
+      },
+      "tests/cloud-command.test.js": {
+        "tests": 7
       },
       "tests/codex-mcp-cwd.test.js": {
         "tests": 1
       },
       "tests/collection-filter.test.js": {
         "tests": 2
+      },
+      "tests/commercial-async-storage.test.js": {
+        "tests": 3
       },
       "tests/commercial-capabilities.test.js": {
         "tests": 2
@@ -124,11 +1015,56 @@
       "tests/commercial-e2e.test.js": {
         "tests": 3
       },
+      "tests/commercial-offer-draft.test.js": {
+        "tests": 19
+      },
       "tests/commercial-package-absence.test.js": {
         "tests": 2
       },
+      "tests/commercial-price-list.test.js": {
+        "tests": 18
+      },
+      "tests/commercial-price-rules.test.js": {
+        "tests": 7
+      },
+      "tests/commercial-product-import.test.js": {
+        "tests": 17
+      },
+      "tests/commercial-quote-pdf.test.js": {
+        "tests": 4
+      },
+      "tests/commercial-quote-share-link.test.js": {
+        "tests": 19
+      },
+      "tests/commercial-quote-share-mint-postgresql.test.js": {
+        "tests": 1
+      },
+      "tests/commercial-quote-suggest.test.js": {
+        "tests": 7
+      },
+      "tests/commercial-quote-vat.test.js": {
+        "tests": 4
+      },
       "tests/commercial-quotes-deprecation.test.js": {
         "tests": 2
+      },
+      "tests/commercial-stripe-catalog.test.js": {
+        "tests": 23
+      },
+      "tests/connectors-connect-flow.test.js": {
+        "tests": 3
+      },
+      "tests/connectors-finish-bounds.test.js": {
+        "tests": 3
+      },
+      "tests/contact-archive.test.js": {
+        "tests": 11
+      },
+      "tests/contact-enrichment.test.js": {
+        "tests": 23
+      },
+      "tests/contact-update.test.js": {
+        "tests": 7
       },
       "tests/contracts-activation-e2e.test.js": {
         "tests": 7
@@ -136,11 +1072,17 @@
       "tests/contracts-contract.test.js": {
         "tests": 9
       },
+      "tests/contracts-project-cache.test.js": {
+        "tests": 8
+      },
       "tests/contracts-registry-review.test.js": {
         "tests": 5
       },
       "tests/contracts-review.test.js": {
         "tests": 6
+      },
+      "tests/conversation-offer-move.test.js": {
+        "tests": 13
       },
       "tests/core-adapters.test.js": {
         "tests": 4
@@ -148,17 +1090,50 @@
       "tests/create-accordo-package.test.js": {
         "tests": 8
       },
+      "tests/custom-field-def-module.test.js": {
+        "tests": 1
+      },
+      "tests/custom-field-value-module.test.js": {
+        "tests": 1
+      },
       "tests/custom-package-e2e.test.js": {
         "tests": 1
       },
+      "tests/customer-bulk-item-module.test.js": {
+        "tests": 1
+      },
+      "tests/customer-bulk-run-module.test.js": {
+        "tests": 1
+      },
+      "tests/customer-data-ai-fields.test.js": {
+        "tests": 10
+      },
+      "tests/customer-data-channel-origins.test.js": {
+        "tests": 8
+      },
+      "tests/customer-data-channel-sender-portable.test.js": {
+        "tests": 1
+      },
+      "tests/customer-data-channel-sender.test.js": {
+        "tests": 22
+      },
       "tests/customer-data-complete-reads.test.js": {
         "tests": 4
+      },
+      "tests/customer-data-custom-fields.test.js": {
+        "tests": 13
+      },
+      "tests/customer-data-erase-customer.test.js": {
+        "tests": 19
+      },
+      "tests/customer-data-erasure-inventory.test.js": {
+        "tests": 21
       },
       "tests/customer-data-faults.test.js": {
         "tests": 6
       },
       "tests/customer-data-foundation.test.js": {
-        "tests": 15
+        "tests": 16
       },
       "tests/customer-data-identity-conflicts.test.js": {
         "tests": 4
@@ -166,11 +1141,113 @@
       "tests/customer-data-label-snapshot.test.js": {
         "tests": 1
       },
+      "tests/customer-data-no-company.test.js": {
+        "tests": 19
+      },
       "tests/customer-data-operations-v2.test.js": {
         "tests": 15
       },
+      "tests/customer-data-record-subject-phone.test.js": {
+        "tests": 5
+      },
+      "tests/customer-data-union-opt-out.test.js": {
+        "tests": 2
+      },
+      "tests/customer-data-unmerge.test.js": {
+        "tests": 6
+      },
+      "tests/customer-data-version.test.js": {
+        "tests": 1
+      },
+      "tests/customer-display-name.test.js": {
+        "tests": 21
+      },
+      "tests/customer-enrichment-extract-route.test.js": {
+        "tests": 5
+      },
+      "tests/customer-enrichment-extraction.test.js": {
+        "tests": 24
+      },
+      "tests/customer-enrichment-read.test.js": {
+        "tests": 5
+      },
+      "tests/customer-erasure-log-module.test.js": {
+        "tests": 1
+      },
+      "tests/customer-hub-card.test.js": {
+        "tests": 26
+      },
+      "tests/customer-hub-composer-route.test.js": {
+        "tests": 6
+      },
+      "tests/customer-hub-composer-whatsapp-window.test.js": {
+        "tests": 10
+      },
+      "tests/customer-hub-contract2.test.js": {
+        "tests": 6
+      },
+      "tests/customer-hub-mark-read-route.test.js": {
+        "tests": 7
+      },
+      "tests/customer-hub-notes-route.test.js": {
+        "tests": 9
+      },
+      "tests/customer-hub-phone-calls-route.test.js": {
+        "tests": 7
+      },
+      "tests/customer-hub-timeline.test.js": {
+        "tests": 26
+      },
+      "tests/customer-import-mixed-portable.test.js": {
+        "tests": 3
+      },
+      "tests/customer-import-row-module.test.js": {
+        "tests": 1
+      },
+      "tests/customer-import-run-module.test.js": {
+        "tests": 1
+      },
+      "tests/customer-list-archiviati-4eec2e48.test.js": {
+        "tests": 11
+      },
+      "tests/customer-list-da-rispondere.test.js": {
+        "tests": 11
+      },
+      "tests/customer-list-parallel-reads.test.js": {
+        "tests": 3
+      },
+      "tests/customer-list-search.test.js": {
+        "tests": 20
+      },
+      "tests/customer-list.test.js": {
+        "tests": 48
+      },
+      "tests/customer-profile-coalesced.test.js": {
+        "tests": 4
+      },
+      "tests/customer-profile-malformed-shape.test.js": {
+        "tests": 1
+      },
+      "tests/customer-profile-offer-scoping.test.js": {
+        "tests": 6
+      },
+      "tests/customer-scheda-read-timing-postgres.test.js": {
+        "tests": 1
+      },
+      "tests/data-cleanup-followup-contract.test.js": {
+        "tests": 2
+      },
+      "tests/data-cleanup-proposals.test.js": {
+        "tests": 5
+      },
       "tests/data-governance-classification.test.js": {
         "tests": 7
+      },
+      "tests/data-quality-issue-module.test.js": {
+        "tests": 1
+      },
+      "tests/data-quality-issue-postgres-upgrade.test.js": {
+        "tests": 2
       },
       "tests/delivery-change-acceptance-e2e.test.js": {
         "tests": 9
@@ -184,8 +1261,17 @@
       "tests/delivery-economics-e2e.test.js": {
         "tests": 14
       },
+      "tests/delivery-execution-e2e-1.test.js": {
+        "tests": 4
+      },
+      "tests/delivery-execution-e2e-2.test.js": {
+        "tests": 4
+      },
       "tests/delivery-execution-e2e.test.js": {
-        "tests": 12
+        "tests": 4
+      },
+      "tests/delivery-execution-shards.test.js": {
+        "tests": 2
       },
       "tests/delivery-handover-e2e.test.js": {
         "tests": 8
@@ -199,17 +1285,35 @@
       "tests/docs-mcp.test.js": {
         "tests": 24
       },
+      "tests/duplicate-candidate-module.test.js": {
+        "tests": 1
+      },
+      "tests/enriched-field-module.test.js": {
+        "tests": 1
+      },
+      "tests/enrichment-opt-out-module.test.js": {
+        "tests": 1
+      },
       "tests/event-bus-outbox.test.js": {
         "tests": 8
       },
+      "tests/external-identity-module.test.js": {
+        "tests": 1
+      },
       "tests/falsify.test.js": {
         "tests": 7
+      },
+      "tests/framework-neutrality.test.js": {
+        "tests": 3
       },
       "tests/generated-api-e2e.test.js": {
         "tests": 1
       },
       "tests/generated-api.test.js": {
         "tests": 4
+      },
+      "tests/google-sync-leads.test.js": {
+        "tests": 26
       },
       "tests/gtm-current-claims.test.js": {
         "tests": 4
@@ -241,6 +1345,24 @@
       "tests/intelligence-signal-value.test.js": {
         "tests": 11
       },
+      "tests/interaction-attachments.test.js": {
+        "tests": 10
+      },
+      "tests/interaction-gmail-subject-attachments.test.js": {
+        "tests": 18
+      },
+      "tests/interactions-e2e.test.js": {
+        "tests": 31
+      },
+      "tests/interactions-log-subject-call.test.js": {
+        "tests": 2
+      },
+      "tests/interactions-model.test.js": {
+        "tests": 19
+      },
+      "tests/isolated-git.test.js": {
+        "tests": 6
+      },
       "tests/jobs-json.test.js": {
         "tests": 15
       },
@@ -263,7 +1385,7 @@
         "tests": 2
       },
       "tests/lifecycle-amendment-execution-e2e.test.js": {
-        "tests": 17
+        "tests": 18
       },
       "tests/lifecycle-amendment-execution.test.js": {
         "tests": 16
@@ -271,11 +1393,65 @@
       "tests/lifecycle-amendment-upgrade.test.js": {
         "tests": 2
       },
+      "tests/lifecycle-async-storage.test.js": {
+        "tests": 5
+      },
+      "tests/lifecycle-renewal-operations-e2e-1.test.js": {
+        "tests": 3
+      },
+      "tests/lifecycle-renewal-operations-e2e-2.test.js": {
+        "tests": 3
+      },
+      "tests/lifecycle-renewal-operations-e2e-3.test.js": {
+        "tests": 4
+      },
       "tests/lifecycle-renewal-operations-e2e.test.js": {
-        "tests": 13
+        "tests": 3
       },
       "tests/lifecycle-renewal-operations.test.js": {
         "tests": 19
+      },
+      "tests/lifecycle-renewal-shards.test.js": {
+        "tests": 2
+      },
+      "tests/llm-async-spend.test.js": {
+        "tests": 8
+      },
+      "tests/llm-contact-brief.test.js": {
+        "tests": 11
+      },
+      "tests/llm-contract.test.js": {
+        "tests": 8
+      },
+      "tests/llm-message-draft.test.js": {
+        "tests": 14
+      },
+      "tests/llm-openai-kit.test.js": {
+        "tests": 5
+      },
+      "tests/llm-operations.test.js": {
+        "tests": 35
+      },
+      "tests/llm-reporting-summary.test.js": {
+        "tests": 9
+      },
+      "tests/llm-spend-receipt-postgresql.test.js": {
+        "tests": 1
+      },
+      "tests/login-page.test.js": {
+        "tests": 7
+      },
+      "tests/magic-link-composition.test.js": {
+        "tests": 2
+      },
+      "tests/magic-link-outbox.test.js": {
+        "tests": 6
+      },
+      "tests/magic-link-rules.test.js": {
+        "tests": 11
+      },
+      "tests/magic-link.test.js": {
+        "tests": 21
       },
       "tests/marketing-e2e.test.js": {
         "tests": 3
@@ -292,11 +1468,26 @@
       "tests/marketing-proposal.test.js": {
         "tests": 15
       },
+      "tests/marketing-social-post.test.js": {
+        "tests": 11
+      },
+      "tests/mcp-external-agents.test.js": {
+        "tests": 8
+      },
       "tests/mcp.test.js": {
         "tests": 3
       },
+      "tests/measure-file-ceiling.test.js": {
+        "tests": 5
+      },
+      "tests/measure-pieces.test.js": {
+        "tests": 23
+      },
       "tests/measure-refresh.test.js": {
         "tests": 18
+      },
+      "tests/measure-verify-failure.test.js": {
+        "tests": 5
       },
       "tests/measurement-report.test.js": {
         "tests": 7
@@ -316,17 +1507,53 @@
       "tests/module-manifest-cli.test.js": {
         "tests": 4
       },
+      "tests/module-manifest-revision-guard.test.js": {
+        "tests": 4
+      },
       "tests/module-manifest.test.js": {
         "tests": 11
       },
       "tests/module-migrations.test.js": {
         "tests": 6
       },
+      "tests/module-record.test.js": {
+        "tests": 2
+      },
+      "tests/mount-error-cause.test.js": {
+        "tests": 6
+      },
+      "tests/native-modules-catalog.test.js": {
+        "tests": 5
+      },
+      "tests/opportunity-board-position.test.js": {
+        "tests": 11
+      },
+      "tests/opportunity-company-placeholder.test.js": {
+        "tests": 2
+      },
+      "tests/opportunity-create-pipeline.test.js": {
+        "tests": 3
+      },
       "tests/opportunity-pipeline-e2e.test.js": {
         "tests": 12
       },
+      "tests/opportunity-stage-claim.test.js": {
+        "tests": 9
+      },
+      "tests/opportunity-stage-history.test.js": {
+        "tests": 2
+      },
+      "tests/opportunity-update-contact.test.js": {
+        "tests": 3
+      },
+      "tests/opportunity-update.test.js": {
+        "tests": 6
+      },
       "tests/package-contract.test.js": {
         "tests": 11
+      },
+      "tests/package-credits.test.js": {
+        "tests": 19
       },
       "tests/package-operations-seam.test.js": {
         "tests": 5
@@ -334,20 +1561,62 @@
       "tests/package-scaffold.test.js": {
         "tests": 35
       },
-      "tests/package-test-command.test.js": {
-        "tests": 34
+      "tests/package-surface-version.test.js": {
+        "tests": 5
+      },
+      "tests/package-test-command-1.test.js": {
+        "tests": 25
+      },
+      "tests/package-test-command-2.test.js": {
+        "tests": 1
+      },
+      "tests/package-test-command-3.test.js": {
+        "tests": 1
+      },
+      "tests/package-test-command-4.test.js": {
+        "tests": 3
+      },
+      "tests/package-test-command-5.test.js": {
+        "tests": 4
+      },
+      "tests/payments-contract.test.js": {
+        "tests": 9
+      },
+      "tests/payments-operations.test.js": {
+        "tests": 31
       },
       "tests/pinned-certificate-verification.test.js": {
         "tests": 6
       },
+      "tests/pipeline-assign-pipeline.test.js": {
+        "tests": 8
+      },
       "tests/pipeline-contract.test.js": {
-        "tests": 5
+        "tests": 6
+      },
+      "tests/pipeline-move-stage-surface.test.js": {
+        "tests": 2
+      },
+      "tests/pipeline-offer-send-gate.test.js": {
+        "tests": 9
+      },
+      "tests/pipeline-space-stages.test.js": {
+        "tests": 8
+      },
+      "tests/postgresql-bootstrap-safe-cause.test.js": {
+        "tests": 14
+      },
+      "tests/postgresql-sanitize-cause.test.js": {
+        "tests": 8
+      },
+      "tests/product-import-facade-savepoint.test.js": {
+        "tests": 2
       },
       "tests/production-spine.test.js": {
-        "tests": 22
+        "tests": 23
       },
       "tests/project-bootstrap.test.js": {
-        "tests": 29
+        "tests": 30
       },
       "tests/project-doctor.test.js": {
         "tests": 33
@@ -364,17 +1633,62 @@
       "tests/read-only-storage-mode.test.js": {
         "tests": 6
       },
+      "tests/read-state.test.js": {
+        "tests": 8
+      },
+      "tests/reader-endpoint-max.test.js": {
+        "tests": 1
+      },
+      "tests/realign-truth-main.test.js": {
+        "tests": 6
+      },
+      "tests/record-module-history.test.js": {
+        "tests": 29
+      },
+      "tests/reengagement-agent.test.js": {
+        "tests": 17
+      },
+      "tests/reengagement-da-fare.test.js": {
+        "tests": 9
+      },
       "tests/reference-fields-e2e.test.js": {
         "tests": 2
       },
       "tests/reference-resolver.test.js": {
         "tests": 6
       },
+      "tests/repin-example-pins.test.js": {
+        "tests": 7
+      },
+      "tests/repin-verifier-fixture.test.js": {
+        "tests": 2
+      },
+      "tests/replies-agent.test.js": {
+        "tests": 13
+      },
+      "tests/reporting-dashboard-portable.test.js": {
+        "tests": 5
+      },
+      "tests/reporting-dashboard.test.js": {
+        "tests": 41
+      },
+      "tests/reporting-summary-route.test.js": {
+        "tests": 11
+      },
       "tests/repository-truth-contract.test.js": {
-        "tests": 76
+        "tests": 82
       },
       "tests/repository-truth.test.js": {
         "tests": 13
+      },
+      "tests/sales-pipeline-conversation.test.js": {
+        "tests": 2
+      },
+      "tests/sales-playbook-module.test.js": {
+        "tests": 1
+      },
+      "tests/sales-playbook.test.js": {
+        "tests": 11
       },
       "tests/scaffold.test.js": {
         "tests": 1
@@ -384,6 +1698,33 @@
       },
       "tests/scenario-run.test.js": {
         "tests": 43
+      },
+      "tests/sender-kind-bulk-footer.test.js": {
+        "tests": 7
+      },
+      "tests/sequence-enrollment-module.test.js": {
+        "tests": 1
+      },
+      "tests/sequence-module.test.js": {
+        "tests": 1
+      },
+      "tests/sequence-send-module.test.js": {
+        "tests": 1
+      },
+      "tests/sequence-send-policy.test.js": {
+        "tests": 6
+      },
+      "tests/sequence-step-module.test.js": {
+        "tests": 1
+      },
+      "tests/sequences-actions.test.js": {
+        "tests": 5
+      },
+      "tests/sequences-trigger-labels.test.js": {
+        "tests": 6
+      },
+      "tests/sequences.test.js": {
+        "tests": 40
       },
       "tests/service-operations-e2e.test.js": {
         "tests": 6
@@ -395,6 +1736,27 @@
         "tests": 5
       },
       "tests/service-operations-upgrade.test.js": {
+        "tests": 1
+      },
+      "tests/shell-oracle-a.test.js": {
+        "tests": 2
+      },
+      "tests/shell-oracle-b.test.js": {
+        "tests": 2
+      },
+      "tests/shell-oracle-c.test.js": {
+        "tests": 2
+      },
+      "tests/shell-oracle-d.test.js": {
+        "tests": 2
+      },
+      "tests/shell-oracle-e.test.js": {
+        "tests": 2
+      },
+      "tests/shell-oracle-f.test.js": {
+        "tests": 2
+      },
+      "tests/shell-oracle-slices.test.js": {
         "tests": 1
       },
       "tests/signature-contract.test.js": {
@@ -412,14 +1774,23 @@
       "tests/signature-signer-input.test.js": {
         "tests": 1
       },
+      "tests/signed-terms-anchor.test.js": {
+        "tests": 4
+      },
       "tests/signed-terms-consumption-guard.test.js": {
         "tests": 3
       },
       "tests/signed-terms-e2e.test.js": {
         "tests": 4
       },
-      "tests/signed-terms-integrity.test.js": {
-        "tests": 16
+      "tests/signed-terms-linkage.test.js": {
+        "tests": 4
+      },
+      "tests/signed-terms-tamper-a.test.js": {
+        "tests": 4
+      },
+      "tests/signed-terms-tamper-b.test.js": {
+        "tests": 4
       },
       "tests/signed-terms-upgrade.test.js": {
         "tests": 1
@@ -429,6 +1800,12 @@
       },
       "tests/site-art-direction.test.js": {
         "tests": 12
+      },
+      "tests/site-forms-rules.test.js": {
+        "tests": 13
+      },
+      "tests/site-forms-submit.test.js": {
+        "tests": 22
       },
       "tests/site-pages.test.js": {
         "tests": 18
@@ -445,6 +1822,27 @@
       "tests/solution-verify.test.js": {
         "tests": 60
       },
+      "tests/space-ai-proposal-module.test.js": {
+        "tests": 1
+      },
+      "tests/space-package-module.test.js": {
+        "tests": 1
+      },
+      "tests/space-packages.test.js": {
+        "tests": 12
+      },
+      "tests/space-permission-override-module.test.js": {
+        "tests": 1
+      },
+      "tests/space-permissions-set-route.test.js": {
+        "tests": 4
+      },
+      "tests/space-permissions.test.js": {
+        "tests": 44
+      },
+      "tests/spazi-accessi-summary-route.test.js": {
+        "tests": 3
+      },
       "tests/spine-configuration-refusal.test.js": {
         "tests": 15
       },
@@ -458,7 +1856,7 @@
         "tests": 5
       },
       "tests/spine-route-authorization.test.js": {
-        "tests": 7
+        "tests": 8
       },
       "tests/spine-tenancy-truth.test.js": {
         "tests": 6
@@ -482,7 +1880,7 @@
         "tests": 11
       },
       "tests/spine-v2-m2b-definition-version-store.test.js": {
-        "tests": 40
+        "tests": 49
       },
       "tests/spine-v2-m2c-execution-run-store.test.js": {
         "tests": 43
@@ -530,7 +1928,7 @@
         "tests": 13
       },
       "tests/spine-v2-m3b-postgresql-adapter.test.js": {
-        "tests": 16
+        "tests": 21
       },
       "tests/spine-v2-m3c-postgresql-application.test.js": {
         "tests": 11
@@ -545,13 +1943,16 @@
         "tests": 12
       },
       "tests/spine-v2-m4c-http-sdk-admin-cli.test.js": {
-        "tests": 12
+        "tests": 13
       },
       "tests/spine-v3a-durable-jobs-postgresql.test.js": {
         "tests": 2
       },
       "tests/spine-v3a-durable-jobs-sqlite.test.js": {
         "tests": 27
+      },
+      "tests/spine-v3b-nested-outbox-dispatch.test.js": {
+        "tests": 2
       },
       "tests/spine-v3b-transactional-outbox-postgresql.test.js": {
         "tests": 10
@@ -583,8 +1984,23 @@
       "tests/spine-v4c-observability-export.test.js": {
         "tests": 27
       },
+      "tests/squads-routes.test.js": {
+        "tests": 3
+      },
       "tests/surface-budget.test.js": {
         "tests": 6
+      },
+      "tests/teammate-agent-module.test.js": {
+        "tests": 1
+      },
+      "tests/teammate-assignment-module.test.js": {
+        "tests": 1
+      },
+      "tests/teammate-run-module.test.js": {
+        "tests": 1
+      },
+      "tests/teammate-squad-module.test.js": {
+        "tests": 1
       },
       "tests/tour-claim.test.js": {
         "tests": 5
@@ -592,11 +2008,26 @@
       "tests/vercel-unshallow.test.js": {
         "tests": 8
       },
+      "tests/voice-note-structure.test.js": {
+        "tests": 6
+      },
+      "tests/weekly-report.test.js": {
+        "tests": 8
+      },
+      "tests/work-activity-module.test.js": {
+        "tests": 1
+      },
+      "tests/work-activity-postgres-upgrade.test.js": {
+        "tests": 2
+      },
+      "tests/work-activity-seq.test.js": {
+        "tests": 3
+      },
       "tests/work-legacy-task-migration.test.js": {
         "tests": 5
       },
       "tests/work-operations-e2e.test.js": {
-        "tests": 13
+        "tests": 15
       },
       "tests/work-operations-evidence.test.js": {
         "tests": 6
@@ -610,8 +2041,26 @@
       "tests/work-source-key-stability.test.js": {
         "tests": 3
       },
+      "tests/work-subject-note-correction.test.js": {
+        "tests": 11
+      },
+      "tests/work-subject-note.test.js": {
+        "tests": 3
+      },
+      "tests/work-task-module.test.js": {
+        "tests": 1
+      },
+      "tests/work-timeline-note.test.js": {
+        "tests": 3
+      },
+      "tests/work-timeline-order.test.js": {
+        "tests": 6
+      },
       "tests/workflow.test.js": {
         "tests": 4
+      },
+      "tests/workspace-definition-drift.test.js": {
+        "tests": 5
       },
       "tests/writer-guard-covers-reads.test.js": {
         "tests": 4
@@ -621,14 +2070,17 @@
       },
       "tests/writer-lease-renewer.test.js": {
         "tests": 9
+      },
+      "tests/writer-lease-sigkill-takeover-postgresql.test.js": {
+        "tests": 1
       }
     },
-    "note": "Written by `node scripts/measure-suite.js --apply` from a real run on a clean tree. Never edit these numbers by hand: scripts/site-check.js verifies sha, testsTree, testFiles and the per-file map against the commit, so a record moved forward without a re-run fails the build."
+    "note": "Written by `node scripts/measure-suite.js --combine` from green per-piece runs on a clean tree (`npm run measure`: one heavy-job acquisition per piece, lock free between pieces). Never edit these numbers by hand: scripts/site-check.js verifies sha, testsTree, testFiles and the per-file map against the commit, so a record moved forward without a re-run fails the build."
   },
   "claims": [
     {
       "id": "C-01",
-      "text": "Write a module manifest; the agent turns it into a migration, a service, a REST resource, an SDK method and Admin screens \u2014 with no page code.",
+      "text": "Write a module manifest; the agent turns it into a migration, a service, a REST resource, an SDK method and Admin screens — with no page code.",
       "evidence": {
         "jtbd": "JTBD-01",
         "tests": [
@@ -642,7 +2094,7 @@
           "docs/ADMIN.md"
         ]
       },
-      "limitation": "Generated CRUD only. The factory does not generate workflows or approvals for a custom object \u2014 that is still handwritten (JTBD-06, partially supported).",
+      "limitation": "Generated CRUD only. The factory does not generate workflows or approvals for a custom object — that is still handwritten (JTBD-06, partially supported).",
       "surfaces": [
         "site",
         "readme",
@@ -712,7 +2164,7 @@
     },
     {
       "id": "C-05",
-      "text": "Opportunities move through code-first pipeline stages under a server-authoritative action \u2014 the client asks, the server decides.",
+      "text": "Opportunities move through code-first pipeline stages under a server-authoritative action — the client asks, the server decides.",
       "evidence": {
         "jtbd": "JTBD-03",
         "tests": [
@@ -744,7 +2196,7 @@
           "docs/LEAD_INTELLIGENCE.md"
         ]
       },
-      "limitation": "Enrichment runs against a fixture provider \u2014 no real external data source is wired. The Lead model is the starter's, not a built-in core module.",
+      "limitation": "Enrichment runs against a fixture provider — no real external data source is wired. The Lead model is the starter's, not a built-in core module.",
       "surfaces": [
         "site",
         "readme",
@@ -772,7 +2224,7 @@
     },
     {
       "id": "C-08",
-      "text": "Quotes price on the server from a catalog \u2014 one-time and recurring, flat, per-unit, volume and graduated tiers \u2014 and freeze into an immutable version when a discount goes for approval.",
+      "text": "Quotes price on the server from a catalog — one-time and recurring, flat, per-unit, volume and graduated tiers — and freeze into an immutable version when a discount goes for approval.",
       "evidence": {
         "jtbd": "JTBD-CO-01, JTBD-CO-03",
         "tests": [
@@ -784,7 +2236,7 @@
           "docs/COMMERCIAL_OPERATIONS.md"
         ]
       },
-      "limitation": "Catalog sync runs against a fixture provider; no real external catalog (Stripe, Zuora, ERP) is connected. Money is integer cents with no FX \u2014 currencies are never summed.",
+      "limitation": "Catalog sync runs against a fixture provider; no real external catalog (Stripe, Zuora, ERP) is connected. Money is integer cents with no FX — currencies are never summed.",
       "surfaces": [
         "site",
         "readme"
@@ -812,7 +2264,7 @@
     },
     {
       "id": "C-10",
-      "text": "A signed Order activates into a Commercial Contract, an immutable contract version, a Subscription and explicitly pending delivery and service obligations \u2014 every component classified, never guessed.",
+      "text": "A signed Order activates into a Commercial Contract, an immutable contract version, a Subscription and explicitly pending delivery and service obligations — every component classified, never guessed.",
       "evidence": {
         "jtbd": "JTBD-CS-01, JTBD-CS-02",
         "tests": [
@@ -839,7 +2291,7 @@
     },
     {
       "id": "C-11",
-      "text": "Pending obligations hand over into a Delivery Project with work packages, milestones and an optional partner \u2014 atomically, idempotently, and across a package boundary the kernel never learns about.",
+      "text": "Pending obligations hand over into a Delivery Project with work packages, milestones and an optional partner — atomically, idempotently, and across a package boundary the kernel never learns about.",
       "evidence": {
         "jtbd": "JTBD-DS-01",
         "tests": [
@@ -851,7 +2303,7 @@
           "docs/DELIVERY_HANDOVER.md"
         ]
       },
-      "limitation": "It hands work over and runs it through human-driven transitions. Nothing schedules, staffs, computes percent complete or bills. Deliverables and recorded customer acceptance exist as of M14b2, and acceptance there is evidence a user actor recorded \u2014 never an authenticated customer, a legal signature or authorization to bill.",
+      "limitation": "It hands work over and runs it through human-driven transitions. Nothing schedules, staffs, computes percent complete or bills. Deliverables and recorded customer acceptance exist as of M14b2, and acceptance there is evidence a user actor recorded — never an authenticated customer, a legal signature or authorization to bill.",
       "surfaces": [
         "site",
         "readme"
@@ -920,7 +2372,7 @@
           "domain.work.package_native=package_native"
         ]
       },
-      "limitation": "The scaffold that starts one writes an empty package and nothing else: no business logic, no composition, no global identity-uniqueness check. There is no registry, no marketplace, no publication and no sandboxing \u2014 package code runs with the host process's authority. Detaching leaves its data behind; there is no uninstall.",
+      "limitation": "The scaffold that starts one writes an empty package and nothing else: no business logic, no composition, no global identity-uniqueness check. There is no registry, no marketplace, no publication and no sandboxing — package code runs with the host process's authority. Detaching leaves its data behind; there is no uninstall.",
       "surfaces": [
         "site",
         "readme"
@@ -928,7 +2380,7 @@
     },
     {
       "id": "C-14",
-      "text": "One command tells an agent what an application actually is \u2014 packages, capabilities, resources, actions, policies, providers \u2014 read from checked-in source, in a single deterministic JSON report.",
+      "text": "One command tells an agent what an application actually is — packages, capabilities, resources, actions, policies, providers — read from checked-in source, in a single deterministic JSON report.",
       "evidence": {
         "jtbd": "JTBD-AX-01, JTBD-AX-02",
         "tests": [
@@ -944,7 +2396,7 @@
           "rail.solution_check.implemented=implemented"
         ]
       },
-      "limitation": "Source-only and read-only. It never opens the database, contacts a provider, reads a secret, or reports runtime, CI or authorization state \u2014 and it lists those blind spots as machine-readable limitations in its own output.",
+      "limitation": "Source-only and read-only. It never opens the database, contacts a provider, reads a secret, or reports runtime, CI or authorization state — and it lists those blind spots as machine-readable limitations in its own output.",
       "surfaces": [
         "site",
         "readme",
@@ -953,7 +2405,7 @@
     },
     {
       "id": "C-22",
-      "text": "One command composes the whole thing and then inspects it: 106 modules, 9 packages, 78 resources, 69 actions, 7 policies and 1 providers, applied from manifests and driven end to end \u2014 then it prints the eleven things the inspector says it cannot see.",
+      "text": "One command composes the whole thing and then inspects it: 106 modules, 9 packages, 78 resources, 69 actions, 7 policies and 1 providers, applied from manifests and driven end to end — then it prints the eleven things the inspector says it cannot see.",
       "evidence": {
         "tests": [
           "tests/app-inspect.test.js",
@@ -999,7 +2451,7 @@
           "docs/COMMERCIAL_OPERATIONS.md"
         ],
         "testName": "commercial e2e: approval boundary, revise/version-2, concurrency, fault injection, provider failures, drift",
-        "assertion": "tests/commercial-e2e.test.js \u2014 quote.approve with actor { type: 'agent' } rejects with status 403 and code HUMAN_APPROVAL_REQUIRED"
+        "assertion": "tests/commercial-e2e.test.js — quote.approve with actor { type: 'agent' } rejects with status 403 and code HUMAN_APPROVAL_REQUIRED"
       },
       "limitation": "The assertion lives inside a composite end-to-end test rather than a test named for it, so the citation is a file and a line rather than a test name. Extracting it into a named test is tracked in docs/strategy/GO_TO_MARKET.md; until then, cite the line.",
       "surfaces": [
@@ -1010,7 +2462,7 @@
     },
     {
       "id": "C-15",
-      "text": "A Solution Plan is a checked-in file with a contract and a canonical fingerprint, validated against a real inspection \u2014 so a plan written against a composition that has since moved reports itself stale.",
+      "text": "A Solution Plan is a checked-in file with a contract and a canonical fingerprint, validated against a real inspection — so a plan written against a composition that has since moved reports itself stale.",
       "evidence": {
         "jtbd": "JTBD-AX-03",
         "tests": [
@@ -1118,11 +2570,11 @@
     },
     {
       "id": "C-20",
-      "text": "The verification gate runs on every push \u2014 source checks and then the whole test suite \u2014 covering happy paths and the policy boundaries that matter: hostile input, transaction rollback, idempotency, concurrency and immutability among them.",
+      "text": "Pull requests run source checks and tests related to the change. Scheduled or manually dispatched verification on main runs the whole suite in pieces, covering happy paths and policy boundaries such as hostile input, transaction rollback, idempotency, concurrency and immutability.",
       "evidence": {
         "repoFacts": [
-          "measuredAgainst in this file records the run: npm run verify, green, at the commit named there, with a fingerprint of the tests/ tree it was taken over",
-          ".github/workflows/ci.yml runs verify and smoke on push and pull_request, and runs the public-claims gate over full history so the measurement can be traced"
+          "measuredAgainst in this file records the clean-tree measurement from green npm run measure pieces at the named commit, with the fingerprint and per-file test counts for that tests/ tree",
+          ".github/workflows/ci.yml defines the pull-request fast gate, the public-claims gate on main pushes and the scheduled or manually dispatched full measurement and smoke on main"
         ],
         "docs": [
           "docs/QUALITY_GATES.md"
@@ -1132,7 +2584,7 @@
           "rail.scenario_run.implemented=implemented"
         ]
       },
-      "limitation": "A test count measures effort, not correctness \u2014 read the adversarial-review categories in docs/QUALITY_GATES.md to see what is actually attacked. Real-browser tests are run manually and are not in CI.",
+      "limitation": "A test count measures effort, not correctness — read the adversarial-review categories in docs/QUALITY_GATES.md to see what is actually attacked. The fast gate also runs a pilot browser check for changes to apps/admin/public/.",
       "surfaces": [
         "site",
         "readme"
@@ -1140,7 +2592,7 @@
     },
     {
       "id": "C-23",
-      "text": "Five rules can be removed on purpose in one command, and the suite catches every one in about two seconds \u2014 naming the test that caught it. Anything that survives is reported as a gap, not omitted.",
+      "text": "Five rules can be removed on purpose in one command, and the suite catches every one in about two seconds — naming the test that caught it. Anything that survives is reported as a gap, not omitted.",
       "evidence": {
         "tests": [
           "tests/falsify.test.js",
@@ -1156,7 +2608,7 @@
           "the run refuses to start over uncommitted target files and verifies every restore byte-for-byte"
         ]
       },
-      "limitation": "It falsifies six named rules, not the claims in this ledger, and it proves only that a test holds each one \u2014 a rule that is wrong but faithfully defended passes every mutation. It is not mutation testing: nothing is generated or sampled, and no score is derived.",
+      "limitation": "It falsifies six named rules, not the claims in this ledger, and it proves only that a test holds each one — a rule that is wrong but faithfully defended passes every mutation. It is not mutation testing: nothing is generated or sampled, and no score is derived.",
       "surfaces": [
         "site",
         "readme",
@@ -1168,7 +2620,7 @@
     {
       "id": "L-01",
       "headline": "No authentication ships: the framework authenticates nobody.",
-      "text": "Production Spine v1 (ADR-038) gives the framework verified identity, organizations and memberships, server-authoritative authorization and one tenant per application instance \u2014 so tenancy and authorization now exist and are enforced. What does not exist is authentication: no login, password, session or OIDC implementation ships, and a deployment must supply the adapter that verifies the request. Production mode refuses to start without one. In local-development mode an actor header is accepted as an assertion and is not an identity, which is the default developer posture. This is not shared-database multi-tenancy and it is not a readiness claim.",
+      "text": "Production Spine v1 (ADR-038) gives the framework verified identity, organizations and memberships, server-authoritative authorization and one tenant per application instance — so tenancy and authorization now exist and are enforced. What does not exist is authentication: no login, password, session or OIDC implementation ships, and a deployment must supply the adapter that verifies the request. Production mode refuses to start without one. In local-development mode an actor header is accepted as an assertion and is not an identity, which is the default developer posture. This is not shared-database multi-tenancy and it is not a readiness claim.",
       "evidence": {
         "jtbd": "JTBD-15",
         "docs": [

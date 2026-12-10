@@ -169,12 +169,14 @@ test('7fa422415232: a slow share answer never lands in the next customer compose
  * Green after: the single status line reads the same words as the offer
  * page and links «pagina offerta» to the offer page — no toast.
  */
-function deadEndShareClient() {
+const EXISTING_QUOTE_ID = "8c91658b-891f-48f2-a4c7-e9cb93b2e59b";
+
+function deadEndShareClient(opportunityId = "off1") {
   return {
     async request(path, options = {}) {
       enforceAdminWriteGate(path, options);
       const method = String(options.method ?? 'GET').toUpperCase();
-      if (path === '/api/modules/quote/records/q1/actions/share-link' && method === 'POST') {
+      if (path === `/api/modules/quote/records/${EXISTING_QUOTE_ID}/actions/share-link` && method === 'POST') {
         return { result: { alreadyExisted: true, token: null, share: { expiresAt: EXPIRES } } };
       }
       if (path.startsWith('/api/customer-hub/card/')) {
@@ -182,7 +184,7 @@ function deadEndShareClient() {
         return cardOf(id, id === 'c1' ? 'Giulia Verdi' : 'Sara Blu');
       }
       if (path.startsWith('/api/customer-hub/timeline/')) return timelineOf(path.split('/').pop());
-      if (path.startsWith('/api/customer-data/profile/')) return profileOf(path.split('/').pop(), { opportunityId: 'off1' });
+      if (path.startsWith('/api/customer-data/profile/')) return profileOf(path.split('/').pop(), { id: EXISTING_QUOTE_ID, opportunityId });
       if (path === '/api/connectors') {
         return {
           connectors: [
@@ -220,6 +222,29 @@ test('e5de90ac5daf: a live link minted elsewhere names «Crea un nuovo link» an
   assert.equal(lines[0].textContent, OFFER_SHARE_LIVE_LINK_LOST, 'the scheda reads the same words as the offer page');
   const open = lines[0].findAll('a')
     .find((node) => String(node.getAttribute('href') ?? '').startsWith('#/offerte/off1'));
-  assert.ok(open, '«pagina offerta» links the offer page, where «Crea un nuovo link» mints a fresh one');
+  assert.equal(open?.getAttribute('href'), '#/offerte/off1/cliente/contact/c1');
+  assert.equal(open?.textContent, 'pagina offerta');
   assert.deepStrictEqual(toasts, [], 'no toast: the line is the one notice');
+});
+
+test('e5de90ac5daf: a quote without an offer shows a clear status without an offer-page link', async () => {
+  for (const opportunityId of [null, '']) {
+    const doc = createFakeDocument();
+    const mount = createMount();
+    const toasts = [];
+    const view = createCustomerCardView({
+      doc, mount, client: deadEndShareClient(opportunityId), spaceId: 'presti', origin: ORIGIN,
+      toast: (text) => toasts.push(text), wait: () => Promise.resolve(),
+    });
+    await view.renderCard('contact', 'c1');
+    await flush();
+    shareButton(mount).dispatch('click');
+    await flush();
+    const lines = mount.findAll('p')
+      .filter((node) => String(node.getAttribute('class') ?? '').split(/\s+/).includes('offer-share-line'));
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].findAll('a').length, 0, 'the quote route is not an offer-page link');
+    assert.equal(lines[0].textContent, 'Il link esiste già ma non è visibile qui. Questo preventivo non è associato a un’offerta.');
+    assert.deepEqual(toasts, []);
+  }
 });

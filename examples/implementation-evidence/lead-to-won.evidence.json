@@ -1,8 +1,8 @@
 {
   "implementationEvidenceContract": 1,
   "plan": "examples/solution-plans/lead-to-won.plan.json",
-  "planFingerprint": "e7ddf505a80f127b0fc45a9940c3b115ec26f82c122bee66a2448cd561e1aaec",
-  "applicationInspectionFingerprint": "c0e83386dc110afc01e060d851a36856a89005dd178011ccad85b4b4397c12de",
+  "planFingerprint": "5ac101fc67c982a2bd9a87189c4573dab814b88227488a697502f89dcae6f74c",
+  "applicationInspectionFingerprint": "7da64e16ba38908a702d3734ab36239dc9db55832f1c1d6734a3755196f3d137",
   "requirements": [
     {
       "requirementId": "step:step.publish-dwell-view",

@@ -55,7 +55,7 @@ function opportunityRow({ id, stage, cents, currency, owner, close }) {
 
 // Hand-computed (EUR, periodo 2026-10): alice holds 1 open (10000), 1 won
 // (9000, closed 2026-10-10) and 1 lost (closed 2026-10-12). The summary
-// facts the route builds therefore allow exactly the integers 1 and 10000.
+// facts the route builds allow the count 1 and the separately formatted 100 €.
 const FIXTURE = [
   { id: 's1', stage: 'qualification', cents: 10000, currency: 'EUR', owner: 'alice', close: '2026-10-15' },
   { id: 's2', stage: 'won', cents: 9000, currency: 'EUR', owner: 'alice', close: '2026-10-10' },
@@ -99,7 +99,7 @@ test('with data and the AI on, the route rewrites the period numbers in two line
   app.completeLlmCall = async (request) => {
     seen.request = request;
     return {
-      text: 'Il periodo ha portato 1 preventivo aperto da 10000.\nVinta 1 e persa 1 nel mese.',
+      text: 'Il periodo ha portato 1 preventivo aperto da 100 €.\nVinta 1 e persa 1 nel mese.',
       dryRun: false,
     };
   };
@@ -107,7 +107,7 @@ test('with data and the AI on, the route rewrites the period numbers in two line
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
     lines: [
-      'Il periodo ha portato 1 preventivo aperto da 10000.',
+      'Il periodo ha portato 1 preventivo aperto da 100 €.',
       'Vinta 1 e persa 1 nel mese.',
     ],
     reason: 'ai',
@@ -186,12 +186,12 @@ test('the facts allowlist covers the rendered forecast sum (P1 repro)', () => {
     forecast: { targetMinor: 2000000, closedMinor: 14000, probableMinor: 9333 },
     currency: 'EUR',
   });
-  assert.match(facts.text.at(-1), /chiuse e probabili 23333/, 'the text renders the closed+probable sum');
-  assert.ok(facts.integers.includes(23333), 'the rendered sum is allowlisted');
-  const checked = assertReportingSummaryFacts({ text: [...facts.text], integers: [...facts.integers] });
+  assert.match(facts.text.at(-1), /chiuse e probabili 233,33 €/, 'the text renders the closed+probable sum');
+  assert.deepEqual(facts.amounts, ['100 €', '20.000 €', '233,33 €']);
+  const checked = assertReportingSummaryFacts(facts);
   assert.doesNotThrow(
     () => parseReportingSummaryResponse(
-      'Obiettivo 2000000 con chiuse e probabili 23333.\nAperti 1 da 10000 nel mese.',
+      'Obiettivo 20.000 € con chiuse e probabili 233,33 €.\nAperti 1 da 100 € nel mese.',
       checked,
     ),
     'a faithful echo of the forecast sum parses',
@@ -251,4 +251,29 @@ test('with channel data the route accepts a faithful echo of the weeks count (P1
     ],
     reason: 'ai',
   });
+});
+
+test('a composition that holds only completeAssistantCall (the pilot) still gets the AI lines', async (t) => {
+  const { app, baseUrl } = await summaryServer(t);
+  assert.equal(app.completeLlmCall, undefined, 'the pilot shape: no completeLlmCall');
+  const seen = {};
+  app.completeAssistantCall = async (request) => {
+    seen.request = request;
+    return { text: 'Il periodo ha portato 1 preventivo aperto da 100 €.\nVinta 1 e persa 1 nel mese.', dryRun: false };
+  };
+  const body = await (await fetch(`${baseUrl}/api/reporting/summary?period=2026-10&spaceId=presti`)).json();
+  assert.equal(body.reason, 'ai');
+  assert.equal(body.lines.length, 2);
+  assert.equal(seen.request.spaceId, 'presti');
+  assert.equal(seen.request.purpose, 'reporting-summary');
+});
+
+test('completeAssistantCall with no provider composed answers ai-disabled, not an error', async (t) => {
+  const { app, baseUrl } = await summaryServer(t);
+  app.completeAssistantCall = async () => {
+    throw Object.assign(new Error('no llm provider'), { code: 'OPERATION_LLM_NOT_COMPOSED' });
+  };
+  const response = await fetch(`${baseUrl}/api/reporting/summary?period=2026-10&spaceId=presti`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { lines: null, reason: 'ai-disabled' });
 });
