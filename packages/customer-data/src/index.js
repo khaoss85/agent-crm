@@ -197,7 +197,7 @@ export function createCustomerDataPackage(options = {}) {
     // list surface (punteggio column, fit sort, spaceId-scored reads). The
     // scorer arrives as the fitScorer composition option (review
     // agent-crm#987 P1), never as an intelligence import.
-    version: 10,
+    version: 11,
     label: 'Customer Data Foundation',
     description:
       'Governed customer identity, import provenance and data quality: bounded imports with per-row receipts, external '

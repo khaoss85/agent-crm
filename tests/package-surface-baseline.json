@@ -89,15 +89,15 @@
       "name": "customer-data",
       "dir": "customer-data",
       "graph": "contract1",
-      "version": 10,
-      "fingerprint": "0b8f3ac8bbe7fa3772aa88e40f455ac18643f2510ea6828a1cefec9172d009f2"
+      "version": 11,
+      "fingerprint": "42872e06e5f8bfcc3b21dc581e81f0448b341839b4d893b266c50aa6e0e8d2e1"
     },
     {
       "name": "customer-data",
       "dir": "customer-data",
       "graph": "contract2",
-      "version": 10,
-      "fingerprint": "a1881dbe50bbb30798006a514a1a7ead4a6eb4c2288e64efc5f3ea3b11ab49f7"
+      "version": 11,
+      "fingerprint": "e0ab857af6a6893879682a41ffea1704a4c93dee843d12039a9f6fa5d1c4aa59"
     },
     {
       "name": "customer-hub",
