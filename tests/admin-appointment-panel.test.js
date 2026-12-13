@@ -611,3 +611,15 @@ test('verifica Mac 20/11: «Link riunione» nella finestra della scheda compare 
   input('appointment-location').dispatch('input');
   assert.equal(wrapOf(input('appointment-locationUrl')).getAttribute('hidden'), '', 'in presenza: il link sparisce');
 });
+
+test('Nuovo appuntamento: the Note field rides the claim like the Calendario manual form (d29bc93caf92)', async () => {
+  const { panel, client } = await open();
+  const notes = panel.findAll('input').find((node) => node.getAttribute('name') === 'appointment-notes');
+  assert.ok(notes, 'the Note field is in the window');
+  assert.equal(notes.getAttribute('placeholder'), 'Facoltative', 'same hint as the Calendario');
+  await choose(panel);
+  chips(panel)[0].dispatch('click');
+  notes.value = 'Citofono rotto, chiamare al secondo';
+  await panel.__submit();
+  assert.equal(client.confirms()[0].body.notes, 'Citofono rotto, chiamare al secondo');
+});
