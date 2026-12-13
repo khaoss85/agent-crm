@@ -107,7 +107,7 @@ const TOKEN2 = 'b'.repeat(64);
 const URL2 = `${ORIGIN}/q/${TOKEN2}`;
 
 /** Stub where the first share-link mint returns a token and later ones reuse. */
-function shareClient({ quotes }) {
+function shareClient({ quotes, publicPath = null }) {
   const calls = [];
   let mints = 0;
   return {
@@ -120,7 +120,7 @@ function shareClient({ quotes }) {
       if (/^\/api\/opportunities\/[^/?]+$/.test(path) && method === 'GET') return { ...RECORD };
       if (path === '/api/modules/quote/records/q1/actions/share-link' && method === 'POST') {
         mints += 1;
-        if (mints === 1) return { result: { alreadyExisted: false, token: TOKEN, share: { expiresAt: EXPIRES } } };
+        if (mints === 1) return { result: { alreadyExisted: false, token: TOKEN, ...(publicPath ? { publicPath } : {}), share: { expiresAt: EXPIRES } } };
         return { result: { alreadyExisted: true, token: null, share: { expiresAt: EXPIRES } } };
       }
       if (path === '/api/modules/quote/records/q1/actions/regenerate-link' && method === 'POST') {
@@ -135,11 +135,11 @@ function shareClient({ quotes }) {
   };
 }
 
-async function openOfferPage({ quotes, clipboard = null }) {
+async function openOfferPage({ quotes, clipboard = null, publicPath = null }) {
   const doc = createFakeDocument();
   if (clipboard !== null) doc.defaultView = { navigator: { clipboard } };
   const mount = createMount();
-  const client = shareClient({ quotes });
+  const client = shareClient({ quotes, publicPath });
   const toasts = [];
   const view = createOfferDetail({
     doc, mount, client, origin: ORIGIN,
@@ -490,4 +490,24 @@ test('e5de90ac5daf: a live link minted elsewhere reads the same words as the sch
   assert.equal(shareStatus(mount)[0].textContent, OFFER_SHARE_LIVE_LINK_LOST, 'the same words as the scheda');
   assert.ok(!showsLink(mount, URL), 'no dead link is painted as ready');
   assert.deepStrictEqual(toasts, [], 'no toast: the line is the one notice');
+});
+
+const SPACE_ID = '2f07eeb9-1234-4abc-9def-0123456789ab';
+
+test('bf1bc20a: the page paints the bridge publicPath through the real share-link answer (review #1073 P2 proof)', async () => {
+  const withPath = `/w/${SPACE_ID}/q/${TOKEN}`;
+  const { mount } = await openOfferPage({ quotes: [approvedQuote()], publicPath: withPath });
+  shareButton(mount).dispatch('click');
+  await flushAll();
+  assert.ok(showsLink(mount, `${ORIGIN}${withPath}`), 'the mounted URL is on screen, red when the page recomposes /q/<token>');
+  assert.ok(!showsLink(mount, URL), 'the bare /q/<token> never paints when the bridge named the mount');
+});
+
+test('bf1bc20a: a publicPath whose token is not the minted one never paints (review #1073 P1)', async () => {
+  const other = `/w/${SPACE_ID}/q/${'d'.repeat(64)}`;
+  const { mount } = await openOfferPage({ quotes: [approvedQuote()], publicPath: other });
+  shareButton(mount).dispatch('click');
+  await flushAll();
+  assert.ok(!showsLink(mount, `${ORIGIN}${other}`), 'a bearer never minted in this answer is not painted');
+  assert.ok(showsLink(mount, URL), 'the minted token fallback holds');
 });
