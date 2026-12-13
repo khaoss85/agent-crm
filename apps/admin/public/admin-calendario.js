@@ -5307,11 +5307,18 @@ export function createCalendarioView(deps) {
       // day rides into the form — a real free slot, never an invented
       // midnight. Without a free step the hours stay empty and the note says
       // why («Nessuno slot libero quel giorno»).
-      if (draftDayOnly(fill)) {
-        const key = draftDayKey(fill);
-        const first = key
-          ? state.proposals.find((slot) => romeDayKey(slot?.startsAt) === key && romeTime(slot?.startsAt) && romeTime(slot?.endsAt))
-          : null;
+      // A phrase with no day at all (no startsAt, no day) takes the first
+      // proposal of the list, so the panel opens with the slot shown beside it.
+      const hasWhen = (typeof fill.startsAt === 'string' && fill.startsAt !== '')
+        || (typeof fill.day === 'string' && fill.day !== '');
+      if (!hasWhen || draftDayOnly(fill)) {
+        const key = hasWhen ? draftDayKey(fill) : null;
+        const usable = (slot) => romeTime(slot?.startsAt) && romeTime(slot?.endsAt);
+        const first = !hasWhen
+          ? (Array.isArray(state.proposals) ? state.proposals.find(usable) : null)
+          : key
+            ? state.proposals.find((slot) => romeDayKey(slot?.startsAt) === key && usable(slot))
+            : null;
         if (first) {
           state.draft = { ...state.draft, startsAt: first.startsAt, endsAt: first.endsAt };
           fill = fillFor(state.draft);

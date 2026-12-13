@@ -361,3 +361,26 @@ test('bozza giorno senza ora: propone il primo slot libero (backlog:134f3ed7)', 
   const card = mount.querySelector('.cal-draft');
   assert.ok(card && card.textContent.includes('09:30'), `the draft card names the proposed hour: ${card?.textContent ?? '(no card)'}`);
 });
+
+test('frase senza giorno con slot liberi: il modulo ha giorno e orario del primo slot (backlog:134f3ed7)', async () => {
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const client = phraseClient();
+  const base = client.request;
+  client.request = async (path, options = {}) => {
+    if (path === '/api/appointments/phrase' && options.method === 'POST') {
+      return { draft: { teamMemberId: 'marco' }, dryRun: false, spaceId: 'presti' };
+    }
+    return base(path, options);
+  };
+  const view = createCalendarioView({ searchDelayMs: 0, doc, mount, client, now: () => new Date('2026-11-10T08:00:00Z') });
+  await view.render();
+  await settle(16);
+  mount.querySelector('textarea[name="phrase"]').value = 'con marco';
+  mount.findAll('button').find((node) => node.textContent === 'Trova slot liberi').dispatch('click');
+  await settle(20);
+  const field = (name) => mount.findAll('input').find((node) => node.getAttribute('name') === name);
+  assert.equal(field('date').value, '2026-11-12', 'Giorno takes the first proposal');
+  assert.equal(field('start').value, '09:30', 'Inizio takes the first proposal');
+  assert.equal(field('end').value, '10:00', 'Fine takes the first proposal');
+});
