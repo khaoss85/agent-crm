@@ -257,3 +257,34 @@ test('omonimo del servizio con cliente diverso: servizio conservato (backlog:3aa
   assert.equal(pickName(mount), 'Ada Rossi', 'the stated customer is proposed');
   assert.equal(byName(mount, 'serviceKey').value, 'taglio', 'a real service survives a same-named customer');
 });
+
+test('ricerca clienti in errore: il nome del cliente non finisce nel servizio (backlog:3aabaea07bfe)', async () => {
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const client = phraseClient({
+    draft: draftFor({ serviceKey: 'prova-verifica-40-noteinvio', durationMinutes: 30 }),
+  });
+  const inner = client.request;
+  client.request = async (path, options) => {
+    if (String(path).startsWith('/api/customer-data/customers')) throw Object.assign(new Error('down'), { status: 500 });
+    return inner(path, options);
+  };
+  const view = createCalendarioView({ searchDelayMs: 0, doc, mount, client, now: NOW });
+  await askPhrase(view, mount, 'trova 30 minuti con khaoss85 per Prova verifica 40 NoteInvio');
+  assert.equal(byName(mount, 'serviceKey').value, '', 'a failed customer read never leaves the customer name as service');
+  assert.ok(!mount.textContent.includes('prova-verifica-40-noteinvio'));
+});
+
+test('ricerca clienti in errore: un servizio del catalogo resta (backlog:3aabaea07bfe)', async () => {
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const client = phraseClient({ draft: draftFor({ serviceKey: 'taglio', durationMinutes: 30 }) });
+  const inner = client.request;
+  client.request = async (path, options) => {
+    if (String(path).startsWith('/api/customer-data/customers')) throw Object.assign(new Error('down'), { status: 500 });
+    return inner(path, options);
+  };
+  const view = createCalendarioView({ searchDelayMs: 0, doc, mount, client, now: NOW });
+  await askPhrase(view, mount, 'trova 30 minuti con khaoss85 per un taglio');
+  assert.equal(byName(mount, 'serviceKey').value, 'taglio');
+});
