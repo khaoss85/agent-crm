@@ -6202,8 +6202,12 @@ export function createCalendarioView(deps) {
         { value: 'daily', label: 'Ogni giorno' },
         { value: 'weekly', label: 'Ogni settimana' },
         { value: 'monthly', label: 'Ogni mese' },
+        { value: 'yearly', label: 'Ogni anno' },
+        { value: 'weekdays', label: 'Tutti i giorni feriali (lun-ven)' },
+        { value: 'custom', label: 'Personalizza…' },
       ];
     }
+    const months = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
     const weekday = new Date(Date.UTC(year, month - 1, date)).getUTCDay();
     const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
     const nth = Math.floor((date - 1 - ((weekday - firstWeekday + 7) % 7)) / 7) + 1;
@@ -6212,6 +6216,9 @@ export function createCalendarioView(deps) {
       { value: 'daily', label: 'Ogni giorno' },
       { value: 'weekly', label: `Ogni settimana di ${weekdays[weekday]}` },
       { value: 'monthly', label: `Ogni mese il ${nth}° ${weekdays[weekday]}` },
+      { value: 'yearly', label: `Ogni anno il ${date} ${months[month - 1]}` },
+      { value: 'weekdays', label: 'Tutti i giorni feriali (lun-ven)' },
+      { value: 'custom', label: 'Personalizza…' },
     ];
   }
 
@@ -6240,7 +6247,19 @@ export function createCalendarioView(deps) {
     if (rec === null || rec === undefined || typeof rec !== 'object') return null;
     const kind = String(rec.kind ?? 'none');
     if (kind === '' || kind === 'none') return null;
-    return { kind, count: MANUAL_RECURRENCE_DEFAULT_COUNT };
+    if (kind !== 'custom') return { kind, count: MANUAL_RECURRENCE_DEFAULT_COUNT };
+    // «Personalizza…»: interval, unit, weekdays and an end the operator chose.
+    const interval = Math.max(1, Math.min(99, Math.trunc(Number(rec.interval ?? 1)) || 1));
+    const unit = ['day', 'week', 'month', 'year'].includes(String(rec.unit)) ? String(rec.unit) : 'week';
+    const rule = { kind, interval, unit };
+    if (unit === 'week' && Array.isArray(rec.days) && rec.days.length > 0) rule.days = [...rec.days];
+    const until = String(rec.until ?? '');
+    if (String(rec.endMode ?? 'count') === 'until' && until !== '') rule.until = until;
+    else {
+      const count = Math.trunc(Number(rec.count ?? MANUAL_RECURRENCE_DEFAULT_COUNT));
+      rule.count = count >= 1 && count <= 365 ? count : MANUAL_RECURRENCE_DEFAULT_COUNT;
+    }
+    return rule;
   }
 
   /**
@@ -6260,7 +6279,7 @@ export function createCalendarioView(deps) {
     // claim reads this node — the painted choice and the node agree.
     select.value = String(rec.kind ?? 'none');
     const trackKind = () => {
-      state.manualRecurrence = { kind: String(select.value ?? 'none') };
+      state.manualRecurrence = { ...state.manualRecurrence, kind: String(select.value ?? 'none') };
       state.manualTyped.add('recurrence');
       if (!state.bookingNoteMissing) state.bookingNote = '';
       renderAll();
@@ -6302,7 +6321,64 @@ export function createCalendarioView(deps) {
     // backlog:0f2ae629e09b — the end one click books is painted, not just
     // sent: the operator sees how many appointments «Si ripete» creates
     // before pressing Conferma. No end picker yet (follow-up).
-    if (String(select.value ?? 'none') !== 'none') {
+    if (String(select.value ?? 'none') === 'custom') {
+      const box = el(doc, 'div', { attrs: { 'data-role': 'recurrence-custom' } });
+      const patch = (change) => { state.manualRecurrence = { ...state.manualRecurrence, ...change }; };
+      const numberInput = (name, value, min, max, label, key) => {
+        const input = el(doc, 'input', { attrs: { type: 'number', name, min: String(min), max: String(max) } });
+        input.value = String(value);
+        const read = () => patch({ [key]: Number(input.value) });
+        input.addEventListener('input', read);
+        input.addEventListener('change', read);
+        form.appendChild(fieldBox(label, input, {}));
+      };
+      numberInput('recurrenceInterval', rec.interval ?? 1, 1, 99, 'Ripeti ogni', 'interval');
+      const unitWrap = uiSelect(doc, {
+        name: 'recurrenceUnit', value: String(rec.unit ?? 'week'),
+        options: [{ value: 'day', label: 'giorni' }, { value: 'week', label: 'settimane' }, { value: 'month', label: 'mesi' }, { value: 'year', label: 'anni' }],
+      });
+      const unitSelect = unitWrap.querySelector('select') ?? unitWrap;
+      unitSelect.value = String(rec.unit ?? 'week');
+      const readUnit = () => { patch({ unit: String(unitSelect.value ?? 'week') }); renderAll(); };
+      unitSelect.addEventListener('change', readUnit);
+      form.appendChild(fieldBox('Unità', unitWrap, {}));
+      if (String(rec.unit ?? 'week') === 'week') {
+        const names = ['lun', 'mar', 'mer', 'gio', 'ven', 'sab', 'dom'];
+        const chosen = Array.isArray(rec.days) ? rec.days : [];
+        const row = el(doc, 'div', { attrs: { 'data-role': 'recurrence-days' } });
+        names.forEach((name, index) => {
+          const box = el(doc, 'input', { attrs: { type: 'checkbox', name: 'recurrenceDay', value: String(index + 1) } });
+          box.checked = chosen.includes(index + 1);
+          box.addEventListener('change', () => {
+            const now = new Set(Array.isArray(state.manualRecurrence?.days) ? state.manualRecurrence.days : []);
+            if (box.checked) now.add(index + 1); else now.delete(index + 1);
+            patch({ days: [...now].sort((a, b) => a - b) });
+          });
+          const lab = el(doc, 'label', { text: name });
+          lab.appendChild(box);
+          row.appendChild(lab);
+        });
+        form.appendChild(fieldBox('Giorni', row, { wide: true }));
+      }
+      const endWrap = uiSelect(doc, {
+        name: 'recurrenceEnd', value: String(rec.endMode ?? 'count'),
+        options: [{ value: 'count', label: 'Dopo un numero di volte' }, { value: 'until', label: 'In una data' }],
+      });
+      const endSelect = endWrap.querySelector('select') ?? endWrap;
+      endSelect.value = String(rec.endMode ?? 'count');
+      endSelect.addEventListener('change', () => { patch({ endMode: String(endSelect.value ?? 'count') }); renderAll(); });
+      form.appendChild(fieldBox('Fine', endWrap, {}));
+      if (String(rec.endMode ?? 'count') === 'until') {
+        const untilInput = el(doc, 'input', { attrs: { type: 'date', name: 'recurrenceUntil' } });
+        untilInput.value = String(rec.until ?? '');
+        const readUntil = () => patch({ until: String(untilInput.value ?? '') });
+        untilInput.addEventListener('input', readUntil);
+        untilInput.addEventListener('change', readUntil);
+        form.appendChild(fieldBox('Fino al', untilInput, {}));
+      } else {
+        numberInput('recurrenceCount', rec.count ?? MANUAL_RECURRENCE_DEFAULT_COUNT, 1, 365, 'Numero di volte', 'count');
+      }
+    } else if (String(select.value ?? 'none') !== 'none') {
       const endNote = el(doc, 'div', { attrs: { 'data-role': 'recurrence-end-note' } });
       endNote.textContent = 'La serie crea ' + String(MANUAL_RECURRENCE_DEFAULT_COUNT) + ' appuntamenti.';
       form.appendChild(endNote);
