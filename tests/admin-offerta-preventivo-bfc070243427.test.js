@@ -75,6 +75,11 @@ test('bfc070243427: the sidebar highlights Pipeline on the preventivo, like on t
   assert.deepEqual(shellScreenFor({ view: 'offer-detail' }), { id: 'pipeline', label: 'Offerta' });
 });
 
+test('cab8e663a7d8: on #/quotes the sidebar highlights the same voice as the single preventivo', () => {
+  assert.deepEqual(shellScreenFor({ view: 'quotes' }), { id: 'pipeline', label: 'Preventivi' });
+  assert.equal(shellScreenFor({ view: 'quotes' }).id, shellScreenFor({ view: 'quote-detail' }).id);
+});
+
 test('bfc070243427: the two top quote links are separated by the stylesheet', () => {
   const css = readFileSync(new URL('../apps/admin/public/styles.css', import.meta.url), 'utf8');
   assert.ok(css.includes('.quote-back + .quote-offer-link'), 'an adjacent-sibling gap keeps «← cliente» and «Apri l’offerta» apart');
