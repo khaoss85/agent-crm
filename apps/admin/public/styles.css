@@ -1807,6 +1807,21 @@ select.bo-spazi-input { flex: none; }
  * the title out of a 45-min block. */
 .cal-grid .cal-event .cal-line-badges .badge { padding: 1px 4px; font-size: 9px; }
 .cal-grid .cal-event.is-medium strong { display: block; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; overflow-wrap: anywhere; }
+/* backlog:667f1f1c (verifier 18/11, 15 and 60 min): a quarter-hour block is
+ * 13px tall, so its one line is 10px/11px with no padding; from 60 min the
+ * block is a column that WRAPS: a row that does not fit whole moves to a
+ * second column outside the clipped box and is never painted half-cut (the
+ * initials foot included), and the title keeps one dotted line under 90 min. */
+.cal-grid .cal-event.is-quarter { padding-top: 0; padding-bottom: 0; line-height: 11px; }
+.cal-grid .cal-event.is-medium { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; align-content: start; }
+.cal-grid .cal-event.is-medium .cal-first-line { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-grid .cal-event.is-short { display: flex; flex-flow: row nowrap; align-items: flex-start; }
+.cal-grid .cal-event.is-short .cal-compact { display: block; flex: 0 1 auto; min-width: 0; }
+.cal-grid .cal-event.is-short .cal-line-badges { display: block; flex: 0 0 auto; }
+.cal-grid .cal-event.is-quarter .cal-compact { font-size: 10px; line-height: 11px; }
+.cal-grid .cal-event:not(.is-short):not(.is-medium) { display: flex; flex-flow: column wrap; align-content: flex-start; }
+.cal-grid .cal-event:not(.is-short):not(.is-medium) > :not(.cal-resize) { flex: 0 0 auto; width: 100%; max-width: 100%; box-sizing: border-box; }
+.cal-grid .cal-event.is-hour strong { -webkit-line-clamp: 1; }
 .cal-m0 { background: var(--data-soft); color: var(--ink); }
 .cal-m1 { background: var(--human-soft); color: var(--ink); }
 .cal-m2 { background: var(--accent-soft); color: var(--ink); }
