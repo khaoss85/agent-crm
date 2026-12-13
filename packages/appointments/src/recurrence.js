@@ -276,3 +276,31 @@ export function expandRecurrence({ startsAtMs, endsAtMs, recurrence }) {
     return Object.freeze({ startMs: slotMs, endMs: slotMs + durationMs, startsAt: slotStart, endsAt: slotEnd });
   }));
 }
+
+const RRULE_DAYS = Object.freeze(['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']);
+
+/**
+ * The series as the RRULE lines Google holds (backlog:bb13ef1823ad). The
+ * COUNT is the number of occurrences Accordo itself expands, so Google and
+ * the grid carry the same N whatever `until` said; the weekday and the nth
+ * of the month come from the Rome wall day, like the local expansion.
+ * Returns null when there is no series or it cannot be proven.
+ * @param {{ startsAtMs: number, endsAtMs: number, recurrence: any }} input
+ * @returns {readonly string[] | null}
+ */
+export function recurrenceToRrule({ startsAtMs, endsAtMs, recurrence }) {
+  const rule = validateRecurrence(recurrence);
+  if (rule === null) return null;
+  const slots = expandRecurrence({ startsAtMs, endsAtMs, recurrence });
+  const start = romeParts(startsAtMs);
+  if (slots.length === 0 || start === null) return null;
+  const day = RRULE_DAYS[start.weekday];
+  const parts = [`FREQ=${rule.kind.toUpperCase()}`, `INTERVAL=${rule.interval}`];
+  if (rule.kind === 'weekly') parts.push(`BYDAY=${day}`);
+  if (rule.kind === 'monthly') {
+    const firstDow = new Date(Date.UTC(start.year, start.month - 1, 1)).getUTCDay();
+    parts.push(`BYDAY=${nthOfMonth(start.date, start.weekday, firstDow)}${day}`);
+  }
+  parts.push(`COUNT=${slots.length}`);
+  return Object.freeze([`RRULE:${parts.join(';')}`]);
+}
