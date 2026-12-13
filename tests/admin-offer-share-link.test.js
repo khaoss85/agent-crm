@@ -491,3 +491,27 @@ test('e5de90ac5daf: a live link minted elsewhere reads the same words as the sch
   assert.ok(!showsLink(mount, URL), 'no dead link is painted as ready');
   assert.deepStrictEqual(toasts, [], 'no toast: the line is the one notice');
 });
+
+const visibilitySelect = (mount) => mount.findAll('select')
+  .find((node) => node.getAttribute('data-action') === 'offer-share-visibility');
+const mintBodies = (client) => client.calls
+  .filter((call) => call.method === 'POST' && call.path === '/api/modules/quote/records/q1/actions/share-link')
+  .map((call) => call.body);
+
+test('7fa422415232 AC-1: «Invia offerta» offers private or public, and the choice reaches share-link', async () => {
+  const { mount, client } = await openOfferPage({ quotes: [approvedQuote()] });
+  const select = visibilitySelect(mount);
+  assert.ok(select, 'the box offers the private/public choice (red before the cure: no such control)');
+  assert.equal(select.value, 'private', 'private is the default');
+  assert.deepEqual(select.findAll('option').map((node) => node.getAttribute('value')), ['private', 'public']);
+  shareButton(mount).dispatch('click');
+  await flushAll();
+  assert.deepEqual(mintBodies(client), [{ expiresInDays: 14 }], 'private asks the short lifetime');
+  select.value = 'public';
+  select.dispatch('change');
+  shareButton(mount).dispatch('click');
+  await flushAll();
+  assert.deepEqual(mintBodies(client).at(-1), { expiresInDays: 90 }, 'public asks the longest lifetime');
+  const keys = client.calls.filter((call) => call.path.endsWith('/share-link')).map((call) => call.key);
+  assert.notEqual(keys[0], keys[1], 'a changed choice never reuses the first key');
+});

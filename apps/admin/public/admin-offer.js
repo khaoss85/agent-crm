@@ -1284,6 +1284,22 @@ export function createOfferDetail(deps) {
     const button = el('button', 'primary', 'Prepara e copia il messaggio');
     button.setAttribute('type', 'button');
     button.setAttribute('data-action', 'offer-share-link');
+    // backlog:7fa422415232 AC-1: private or public, the operator's choice.
+    // Both are bearer links to the frozen version, never an id; they differ
+    // in lifetime: private is the short default (14 days), public lives the
+    // longest the action allows (90). DECISION (to be confirmed): the choice
+    // is the `expiresInDays` the share-link action already takes, so no new
+    // column or migration.
+    const visibility = el('select', 'offer-share-visibility');
+    visibility.setAttribute('data-action', 'offer-share-visibility');
+    visibility.setAttribute('aria-label', 'Tipo di link');
+    for (const [value, label] of [['private', 'Link privato · scade in 14 giorni'], ['public', 'Link pubblico · scade in 90 giorni']]) {
+      const option = el('option', '', label);
+      option.setAttribute('value', value);
+      visibility.appendChild(option);
+    }
+    visibility.value = 'private';
+    actions.appendChild(visibility);
     actions.appendChild(button);
     // backlog:ab7c38cbcca5: with the message ready, one press opens the
     // customer's scheda with the message already in its composer. Only for
@@ -1324,6 +1340,8 @@ export function createOfferDetail(deps) {
     /** @type {null | {key: string}} */
     let pending = null;
     let busy = false;
+    // A new key per body: the same key with another lifetime would be refused.
+    visibility.addEventListener('change', () => { if (!busy) pending = null; });
     // Review #995 (Muse P2, Codex P2): the send and «Crea un nuovo link»
     // never run together — one shared in-flight guard: send waits
     // while a regeneration runs and a regeneration waits while a send
@@ -1422,7 +1440,7 @@ export function createOfferDetail(deps) {
       try {
         const answer = await client.request(
           `/api/modules/quote/records/${encodeURIComponent(quote.id)}/actions/share-link`,
-          { method: 'POST', idempotencyKey: pending.key, body: JSON.stringify({}) },
+          { method: 'POST', idempotencyKey: pending.key, body: JSON.stringify({ expiresInDays: visibility.value === 'public' ? 90 : 14 }) },
         );
         pending = null;
         if (token !== renderToken) return;
