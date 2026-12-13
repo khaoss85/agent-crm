@@ -2692,6 +2692,20 @@ test('dd570f6d501e: opening the new-space menu moves focus to its first voice', 
   assert.equal(firstVoice.__focused, true, 'opening the menu moves focus to the first voice');
 });
 
+// backlog:5eea67c89cae: «Invita persona» behaves like the new-space menu.
+test('5eea67c89cae: opening the Invita persona menu moves focus to its first voice', async () => {
+  const { mount, view: v } = view({});
+  await v.render();
+  await flush();
+  await mount.findAll('button').find((node) => node.textContent === 'Invita persona ▾').listeners.click[0]();
+  await flush();
+  const menu = mount.querySelector('div[aria-label="Invita persona"]');
+  assert.ok(menu, 'the menu opens');
+  const firstVoice = menu.querySelector('button');
+  assert.ok(firstVoice, 'the menu has a first voice');
+  assert.equal(firstVoice.__focused, true, 'opening the menu moves focus to the first voice');
+});
+
 // Voce 785aeb28bd18 (verifica Mac 19/11: su Spazi e accessi il passo member
 // sta fra 1,1 e 2,8 s, sotto 1 s su Oggi, scheda e Pipeline): la statistica
 // delle card (profilo, connettori, clienti) non parte mai insieme al roster —
