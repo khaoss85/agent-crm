@@ -124,11 +124,11 @@ test('acd136b3cd5d: «Mostra precedenti» conta solo oltre la pagina e sparisce 
   const shown = () => timelineList(mount).findAll('div')
     .filter((node) => typeof node.getAttribute('data-entry') === 'string' && node.getAttribute('data-entry') !== '');
   assert.equal(shown().length, 20, 'una pagina alla volta');
-  assert.equal(olderButton(mount).textContent, 'Mostra precedenti · 20 di 25', 'il resto oltre la pagina conta');
+  assert.equal(olderButton(mount).textContent, 'Mostra precedenti (25)', 'il pulsante dice quante voci restano');
   olderButton(mount).dispatch('click');
   await flush(4);
   assert.equal(shown().length, 40, 'la seconda pagina si aggiunge');
-  assert.equal(olderButton(mount).textContent, 'Mostra precedenti', 'il resto da una pagina non conta «5 di 5»');
+  assert.equal(olderButton(mount).textContent, 'Mostra precedenti (5)', 'restano 5, mai «5 di 5»');
   olderButton(mount).dispatch('click');
   await flush(4);
   assert.equal(shown().length, 45, 'tutto mostrato');
@@ -142,7 +142,7 @@ for (const total of [21, 39]) {
     const shown = () => timelineList(mount).findAll('div')
       .filter((node) => typeof node.getAttribute('data-entry') === 'string' && node.getAttribute('data-entry') !== '');
     assert.equal(shown().length, 20, 'una pagina alla volta');
-    assert.equal(olderButton(mount).textContent, 'Mostra precedenti', 'il resto entra in una pagina: nessun conteggio');
+    assert.equal(olderButton(mount).textContent, `Mostra precedenti (${total - 20})`, 'il pulsante conta le voci rimaste');
     olderButton(mount).dispatch('click');
     await flush(4);
     assert.equal(shown().length, total, 'tutte le voci a schermo');
