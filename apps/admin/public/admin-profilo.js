@@ -357,6 +357,7 @@ export function createProfiloView({ doc, mount, client, member = () => null, log
   let editError = '';
   let saving = false;
   let draft = '';
+  let focusEdit = false;
   const bound = bindAdminMutations(client, submissions ? { submissions } : {}).client;
 
   function clear() {
@@ -377,9 +378,12 @@ export function createProfiloView({ doc, mount, client, member = () => null, log
     const nameRow = el(doc, 'div', 'bo-profilo-name-row');
     // backlog:c51dca86dc66: the person's name is the page's h1 — every
     // screen names its subject once, at the top level.
-    nameRow.appendChild(el(doc, 'h1', 'bo-profilo-name', shown));
+    // backlog:3ff581d8f8ce: while the name is edited the field carries it; the
+    // title names the task instead of repeating the name.
+    nameRow.appendChild(el(doc, 'h1', 'bo-profilo-name', editing ? 'Modifica il tuo nome' : shown));
+    let editButton = null;
     if (!editing) {
-      const edit = uiButton(doc, { variant: 'secondary', label: 'Modifica', small: true,
+      const edit =uiButton(doc, { variant: 'secondary', label: 'Modifica', small: true,
         attrs: { type: 'button', 'data-action': 'modifica-nome' } });
       edit.setAttribute('class', `${edit.getAttribute('class')} bo-profilo-edit-open`);
       edit.addEventListener('click', () => {
@@ -389,6 +393,7 @@ export function createProfiloView({ doc, mount, client, member = () => null, log
         paintLast();
       });
       nameRow.appendChild(edit);
+      editButton = edit;
     }
     words.appendChild(nameRow);
     // The Nome input takes real focus only once it is connected: a focus()
@@ -433,6 +438,7 @@ export function createProfiloView({ doc, mount, client, member = () => null, log
         }
         if (next === (personText(person.name) ?? '')) {
           editing = false;
+          focusEdit = true;
           editError = '';
           draft = '';
           paintLast();
@@ -490,6 +496,7 @@ export function createProfiloView({ doc, mount, client, member = () => null, log
       const doCancel = () => {
         if (saving) return;
         editing = false;
+        focusEdit = true;
         editError = '';
         draft = '';
         paintLast();
@@ -526,6 +533,10 @@ export function createProfiloView({ doc, mount, client, member = () => null, log
     if (nameInput !== null) {
       if (typeof nameInput.focus === 'function') nameInput.focus();
       if (typeof nameInput.select === 'function') nameInput.select();
+    } else if (focusEdit && editButton !== null) {
+      // Left the edit (Annulla, Esc, unchanged name): focus goes back to Modifica.
+      focusEdit = false;
+      if (typeof editButton.focus === 'function') editButton.focus();
     }
   }
 
