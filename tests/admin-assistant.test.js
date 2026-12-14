@@ -2037,3 +2037,27 @@ test('backlog:a1f2db873cf3: without a measurable bar the CSS default stays and n
     setPanelTopBelowBar({ querySelector: () => { throw new Error('boom'); } }, { style: {} });
   }, 'a missing or hostile document never breaks the render');
 });
+
+// Voce 36a12874: la traccia «Come ho risposto» dice in italiano cosa ha
+// letto e usa il singolare con una sola riga.
+test('traccia: nome in italiano e plurale giusto (1 riga, 0 righe)', async () => {
+  for (const [overrides, expected] of [
+    [[{ spaceId: 'space-1', permission: 'drafts', enabled: true }], 'gli interruttori AI di questo spazio: 1 riga letta'],
+    [[], 'gli interruttori AI di questo spazio: 0 righe lette'],
+  ]) {
+    const doc = createFakeDocument();
+    const mount = createMount();
+    const client = stubClient({
+      '/api/space-permissions/effective?spaceId=space-1': {
+        spaceId: 'space-1', overrides, resolved: { drafts: true }, aiEnabled: true,
+      },
+    });
+    const panel = createAssistantPanel({ doc, mount, client, navigate: () => {}, notify: () => {}, spaceId: () => 'space-1' });
+    await panel.open('impostazioni');
+    mount.findByText('button', 'Cosa può fare l’AI senza chiedermi?').dispatch('click', {});
+    await tick();
+    await tick();
+    assert.ok(mount.textContent.includes(expected), expected);
+    assert.ok(!mount.textContent.includes('space-permissions/effective:'));
+  }
+});
