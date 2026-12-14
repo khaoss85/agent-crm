@@ -106,3 +106,28 @@ test('review #596 P2: a second top-bar question while the first runs waits, then
   assert.ok(!text.includes('Gia Brezzi'), 'the first answer never sits under the second question');
   assert.ok(!text.includes('Finisco la risposta in corso'), 'the queue drained');
 });
+
+// backlog:419166e7ee75 — a typed question equal to a supported one is that suggestion.
+import { exactSuggestion } from '../apps/admin/public/admin-assistant.js';
+
+test('exactSuggestion: the supported question, however typed, is exact', () => {
+  assert.equal(exactSuggestion('impostazioni', 'Cosa può fare l’AI senza chiedermi?')?.id, 'bo04:impostazioni:ai-puo');
+  assert.equal(exactSuggestion('impostazioni', "cosa puo fare l'ai senza chiedermi")?.id, 'bo04:impostazioni:ai-puo');
+});
+
+test('exactSuggestion: a partial or empty question is not exact', () => {
+  assert.equal(exactSuggestion('impostazioni', 'cosa può fare l’AI'), null);
+  assert.equal(exactSuggestion('impostazioni', '   '), null);
+  assert.equal(exactSuggestion('impostazioni', 42), null);
+});
+
+test('backlog:419166e7ee75: a supported question gets no «non attive» bubble and is not offered again', async () => {
+  const { mount, panel } = panelWith();
+  await panel.open('clienti', undefined, undefined, 'Chi devo ricontattare?');
+  const text = mount.textContent;
+  assert.ok(text.includes('«Chi devo ricontattare?»'), 'the question is echoed');
+  assert.ok(!text.includes('non sono ancora attive'), 'no bubble for an exact supported question');
+  const after = text.slice(text.indexOf('Altre domande'));
+  assert.ok(!after.includes('Chi devo ricontattare?'), 'the question just asked is not offered again');
+  assert.ok(after.includes('Quali lead mostrano segnali caldi?'), 'the others stay');
+});
