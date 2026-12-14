@@ -38,6 +38,7 @@ import {
 import { parseSessionProfile } from '../apps/admin/public/admin-session.js';
 import { shellNavInput } from '../apps/admin/public/admin-core.js';
 import { buildOggiLinks } from '../apps/admin/public/admin-oggi.js';
+import { buildSpaziCards } from '../apps/admin/public/admin-spazi-accessi.js';
 import { parseCustomerListQuery } from '../packages/customer-data/src/customers.js';
 import { createFakeDocument, createMount } from './helpers/fake-dom.js';
 
@@ -385,6 +386,35 @@ test('backlog:029409ff — a fresh browser never merges «Spazio locale» into a
   }
   // The sessionless shell keeps its single local space fallback.
   assert.deepEqual(readSpaces(fresh), defaultSpaces());
+});
+
+test('backlog:44f7bfe8 — legacy cached badges match the menu and cards in every open space', () => {
+  const cached = [
+    { id: '18a76325-5d62-45f1-bc47-a058bfacb5a1', name: 'Presti Group', initials: 'PR', expected: 'PG' },
+    { id: '2f07eeb9-8889-4ad0-91a6-31b1583d8705', name: 'Prova Validazione B1', initials: 'PR', expected: 'PV' },
+    { id: '43d43cb5-5ac1-4f66-8075-024e05ad55de', name: 'Arvo Studio', initials: 'AR', expected: 'AS' },
+  ];
+  const storage = { getItem: () => JSON.stringify(cached.map(({ id, name, initials }) => ({ id, name, initials }))) };
+  for (const { id: activeSpaceId, name } of cached) {
+    const profile = parseSessionProfile(JSON.stringify({
+      space: { id: activeSpaceId, name },
+      role: 'owner',
+      name: 'Operatore',
+      email: 'op@example.com',
+    }));
+    assert.ok(profile);
+    assert.equal(profile.spaces.length, 1, 'the host only lists the active space');
+    const spaces = mergeSpaces(profile.spaces, readStoredSpaces(storage));
+    const menu = spaceMenuItems(spaces, activeSpaceId);
+    const cards = buildSpaziCards({ spaces, activeSpaceId });
+    for (const { id, expected } of cached) {
+      for (const rows of [menu, cards]) {
+        const row = rows.find((entry) => entry.id === id);
+        assert.equal(row?.initials, expected, `badge for ${id} from ${activeSpaceId}`);
+        assert.equal(row?.badgeClass, spaceBadgeClass(id));
+      }
+    }
+  }
 });
 
 test('backlog:029409ff — the «Cambia spazio» menu lists every space, picking one picks it', () => {
