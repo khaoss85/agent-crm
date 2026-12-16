@@ -2255,8 +2255,9 @@ select.bo-spazi-input { flex: none; }
 button.catalog-ai-open { border-color: var(--agent-line); background: var(--agent-card); color: var(--agent-ink); }
 button.catalog-ai-open:hover { border-color: var(--agent-ink); }
 .catalog-create-form { display: grid; gap: 6px; }
-.catalog-create-label { font-size: 12px; color: var(--muted); }
-.catalog-create-form input { font-size: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); padding: 6px 10px; max-width: 220px; }
+/* backlog:2b72adf6f5c8: fields and labels come from the shared ui-field / ui-label (same height as Profilo and Spazi e accessi). */
+.catalog-create-label:not(.ui-label) { font-size: 12px; color: var(--muted); }
+.catalog-create-form input:not(.ui-field) { font-size: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); padding: 6px 10px; max-width: 220px; }
 /* backlog:0bbd62834c5a: the open AI voice takes the bar's width, the sentence field reads its placeholder whole. */
 /* The button stays in the bar's row; the field opens on its own row below, sentence and «Proponi» side by side. */
 .catalog-create-wrap[data-open="true"] { display: contents; }
@@ -2783,6 +2784,7 @@ button.ui-chip { cursor: pointer; font-family: var(--mono); }
 /* backlog:f7d2f7f362cf: Modifica sits beside the name at its own text
  * measure — a small command, never a full-width field. It wraps below the
  * name on narrow screens instead of squeezing beside it. */
+.bo-profilo-edit-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .bo-profilo-name-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .bo-profilo-name-row .bo-profilo-name { flex: 1 1 auto; min-width: 0; }
 button.bo-profilo-edit-open { flex: none; align-self: center; }

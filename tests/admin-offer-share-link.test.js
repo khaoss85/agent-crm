@@ -491,3 +491,22 @@ test('e5de90ac5daf: a live link minted elsewhere reads the same words as the sch
   assert.ok(!showsLink(mount, URL), 'no dead link is painted as ready');
   assert.deepStrictEqual(toasts, [], 'no toast: the line is the one notice');
 });
+
+test('2afc9e94b34f: texts with spaces, and the Cronologia gains a row only for a real mint', async () => {
+  const { mount } = await openOfferPage({ quotes: [approvedQuote()] });
+  const rows = () => historyPanel(mount).findAll('p')
+    .filter((node) => String(node.getAttribute('class') ?? '').split(/\s+/).includes('history-event'));
+  const before = rows().length;
+  shareButton(mount).dispatch('click');
+  await flushAll();
+  assert.equal(rows().length, before + 1, 'a mint adds its row without a reload');
+  assert.ok(rows()[0].textContent.includes('Link creato'));
+  assert.ok(!/\.[A-Za-zÀ-ú]/.test(shareBox(mount).textContent.replace(/[a-z0-9.]+\.[a-z]{2,}/gi, '')),
+    'a space follows every full stop in the ready text');
+  shareButton(mount).dispatch('click');
+  await flushAll();
+  assert.equal(rows().length, before + 1, 'a reused link writes no «Link creato» row');
+  regenButton(mount).dispatch('click');
+  await flushAll();
+  assert.ok(/Sì, crea un nuovo link\s+Annulla/.test(shareBox(mount).textContent), 'confirm and «Annulla» are apart');
+});

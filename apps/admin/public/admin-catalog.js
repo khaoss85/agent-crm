@@ -733,8 +733,8 @@ export function createCatalogView(deps) {
       /** @type {Record<string, any>} */
       const fields = {};
       const addField = (name, label, options = {}) => {
-        formBox.appendChild(el('label', 'catalog-create-label', label));
-        const input = el('input');
+        formBox.appendChild(el('label', 'catalog-create-label ui-label', label));
+        const input = el('input', 'ui-field');
         input.setAttribute('name', name);
         input.setAttribute('aria-label', label);
         if (options.placeholder) input.setAttribute('placeholder', options.placeholder);
@@ -860,8 +860,8 @@ export function createCatalogView(deps) {
       // the field is wide enough for its own sentence (prod 11/11: ~145 px,
       // the placeholder cut).
       wrap.setAttribute('data-open', 'true');
-      formBox.appendChild(el('label', 'catalog-create-label', 'Descrivi il prodotto in una frase'));
-      const input = el('input');
+      formBox.appendChild(el('label', 'catalog-create-label ui-label', 'Descrivi il prodotto in una frase'));
+      const input = el('input', 'ui-field');
       input.setAttribute('name', 'ai-phrase');
       input.setAttribute('aria-label', 'Descrivi il prodotto in una frase');
       input.setAttribute('placeholder', 'Lezione di prova 15 euro a lezione');

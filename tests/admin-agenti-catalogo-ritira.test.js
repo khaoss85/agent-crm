@@ -99,7 +99,7 @@ test('8605b6f520c0: Ritira su un agente da catalogo chiede Conferma e mette in p
   assert.equal(pauses.length, 1, 'una sola scrittura');
   assert.deepEqual(pauses[0].body, { spaceId: 'presti', agentSourceKey: RISPOSTE.sourceKey, status: 'paused' });
   assert.ok(typeof pauses[0].key === 'string' && pauses[0].key.length > 0, 'Idempotency-Key del chiamante');
-  assert.ok(mount.textContent.includes('Risposte in pausa: resta nel team ma non riceve più incarichi.'), 'la riga lo dice con la parola del badge');
+  assert.ok(mount.textContent.includes('Risposte è in pausa: resta nel team ma non riceve più incarichi.'), 'la riga lo dice con la parola del badge');
   assert.equal(cardButton(mount, RISPOSTE.sourceKey, 'retire-agent').textContent, 'Riattiva', 'dopo la rilettura la card offre Riattiva');
   assert.ok(mount.textContent.includes(AGENT_STATUS_LABEL.paused), 'il badge dice In pausa');
 });
@@ -115,4 +115,16 @@ test('8605b6f520c0: Riattiva su un agente da catalogo in pausa lo rimette attivo
   assert.deepEqual(resumes[0].body, { spaceId: 'presti', agentSourceKey: RISPOSTE.sourceKey, status: 'active' });
   assert.ok(mount.textContent.includes('Risposte riattivato:'), 'la riga lo dice');
   assert.equal(cardButton(mount, RISPOSTE.sourceKey, 'retire-agent').textContent, 'Ritira', 'di nuovo fermabile');
+});
+
+test('b9b5e6bda5e7: la conferma di Riattiva usa la parola dello stato che ne risulta', async () => {
+  // Con motore: «torna attivo».
+  const withEngine = await paintedView({ agents: [{ ...RISPOSTE, status: 'paused' }] });
+  cardButton(withEngine.mount, RISPOSTE.sourceKey, 'retire-agent').dispatch('click', {});
+  assert.ok(withEngine.mount.textContent.includes('Risposte torna attivo e riceve di nuovo incarichi.'));
+  // Senza motore (fuori catalogo): lo stato che ne risulta è «Pronto, in attesa del motore».
+  const noEngine = await paintedView({ agents: [{ ...MANO, status: 'paused' }], catalog: [] });
+  cardButton(noEngine.mount, MANO.sourceKey, 'retire-agent').dispatch('click', {});
+  assert.ok(noEngine.mount.textContent.includes('Mano torna pronto, in attesa del motore e riceve'), noEngine.mount.textContent);
+  assert.equal(noEngine.mount.textContent.includes('torna attivo'), false, 'mai «attivo» se la card dirà «in attesa del motore»');
 });

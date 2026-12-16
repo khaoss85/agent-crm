@@ -153,13 +153,26 @@ test('Team rows: nothing when there are no agents, an «Agente» badge beside ea
   assert.equal(members.some((node) => node.classList.contains('bo-spazi-member')), false, 'agents never count as people');
 });
 
+test('b9b5e6bda5e7: an agent with no engine has the same status word in the Team and on its card', () => {
+  const doc = createFakeDocument();
+  const noEngine = { ...RIAGGANCIO, id: 3, sourceKey: 'custom-agent:prova', name: 'Prova lotto1' };
+  const rows = renderTeamAgentRows(doc, [RIAGGANCIO, noEngine, REPORT], CATALOG);
+  const links = rows.findAll('a').filter((node) => node.classList.contains('bo-agent-team-link'));
+  const cards = buildAgentCards({ agents: [RIAGGANCIO, noEngine, REPORT], assignments: [], runs: [], nowIso: '2026-12-05T10:00:00Z', catalog: CATALOG });
+  assert.deepEqual(links.map((node) => textOf(node)), cards.map((card) => card.statusLabel));
+  assert.equal(cards[1].statusLabel, 'Pronto, in attesa del motore');
+  // No catalogue read: «Attivo», as on the cards.
+  const blind = renderTeamAgentRows(doc, [noEngine], null).findAll('a')[0];
+  assert.equal(textOf(blind), 'Attivo');
+});
+
 test('the #/agenti route resolves to the Agenti screen; anything under it is invalid', () => {
   assert.deepEqual(parseModuleRoute('#/agenti'), { view: 'agenti' });
   assert.equal(parseModuleRoute('#/agenti/x').view, 'invalid');
 });
 
 /** A drive over the three reads and the two writes, like the server. */
-function driveClient({ composed = true, unclearFirst = false, loseFirstAnswer = false, rows = null, onApprove = null, onReject = null, onRevise = null } = {}) {
+function driveClient({ composed = true, unclearFirst = false, loseFirstAnswer = false, rows = null, runCosts = null, onApprove = null, onReject = null, onRevise = null } = {}) {
   const calls = [];
   const agents = [{ ...RIAGGANCIO }];
   const assignments = [];
@@ -186,7 +199,7 @@ function driveClient({ composed = true, unclearFirst = false, loseFirstAnswer = 
       }
       if (path.startsWith('/api/modules/teammate-agent/records?')) return { items: rows ?? agents.map((row) => ({ ...row })) };
       if (path.startsWith('/api/modules/teammate-assignment/records?')) return { items: assignments.map((row) => ({ ...row })) };
-      if (path.startsWith('/api/modules/teammate-run/records?')) return { items: runs };
+      if (path.startsWith('/api/modules/teammate-run/records?')) return { items: runCosts ?? runs };
       if (path === '/api/agents/create' && method === 'POST') {
         const entry = CATALOG.find((item) => item.slug === body.slug);
         const existing = agents.find((row) => row.sourceKey === entry.agentSourceKey);
@@ -318,6 +331,72 @@ test('talking to an agent: 086c6656c5df: a phrase without a schedule waits for c
   assert.ok(text.includes('Incarico dato a Riaggancio: una volta.'));
   assert.ok(text.includes(PHRASE_ONCE_FALLBACK_NOTE), 'the outcome says how to make it repeat');
   assert.ok(text.includes('«occupati dei lead WhatsApp non contattati»'));
+});
+
+test('086c6656c5df: one-time confirmation shows the captured cost for a capped agent', async () => {
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const client = driveClient({ unclearFirst: true, rows: [{ ...RIAGGANCIO,
+    id: 'a72b68fa-90f8-43ec-864a-cfcee16a258d', spendingCapCents: 1000 }] });
+  const view = createAgentiView({ doc, mount, client, spaceId: () => 'presti', now: () => NOW });
+  await view.render();
+  await flush();
+  const phrase = 'prepara il riepilogo dei lead';
+  mount.querySelector('.bo-agent-input').value = phrase;
+  mount.querySelector('.bo-agent-cost').value = '0,45';
+  mount.querySelector('form').dispatch('submit', {});
+  await flush();
+
+  const cost = mount.querySelector('.bo-agent-cost');
+  cost.value = '1,20';
+  cost.dispatch('input', {});
+  assert.match(textOf(mount.querySelector('.bo-agent-unclear')), /0,45 € a giro/);
+  findButton(mount, 'once').dispatch('click', {});
+  await flush();
+
+  const posts = client.calls.filter((call) => call.path === '/api/agents/assign');
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].body.costPerRunCents, 45);
+  assert.equal(posts[1].body.phrase, phrase);
+  assert.equal(posts[1].body.plan.cadence, 'once');
+});
+
+test('086c6656c5df: one click confirms the cost estimated from this agent’s runs', async () => {
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const client = driveClient({ rows: [{ ...RIAGGANCIO,
+    id: 'a72b68fa-90f8-43ec-864a-cfcee16a258d', spendingCapCents: 1000 }],
+    runCosts: [
+      ...[20, 42, 300, 0].map((costCents) => ({ agentSourceKey: RIAGGANCIO.sourceKey, costCents })),
+      { agentSourceKey: REPORT.sourceKey, costCents: 930 },
+    ] });
+  const view = createAgentiView({ doc, mount, client, spaceId: () => 'presti', now: () => NOW });
+  await view.render();
+  const suggest = findButton(mount, 'cost-suggest');
+  assert.ok(suggest, 'the estimate is offered on the card');
+  assert.match(textOf(suggest), /0,42 € a giro/);
+  assert.equal(client.calls.filter((call) => call.path === '/api/agents/assign').length, 0);
+  const input = mount.querySelector('.bo-agent-input');
+  input.value = 'ogni lunedì prepara il riepilogo dei lead';
+  input.dispatch('input', {});
+  suggest.dispatch('click', {});
+  await flush();
+  const posts = client.calls.filter((call) => call.path === '/api/agents/assign');
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].body.costPerRunCents, 42);
+  assert.equal(posts[0].body.phrase, 'ogni lunedì prepara il riepilogo dei lead');
+});
+
+test('086c6656c5df: without a positive run cost for the agent, the manual input stays available', async () => {
+  const doc = createFakeDocument();
+  const mount = createMount();
+  const client = driveClient({ rows: [{ ...RIAGGANCIO,
+    id: 'a72b68fa-90f8-43ec-864a-cfcee16a258d', spendingCapCents: 1000 }],
+    runCosts: [{ agentSourceKey: RIAGGANCIO.sourceKey, costCents: 0 }, { agentSourceKey: REPORT.sourceKey, costCents: 42 }] });
+  const view = createAgentiView({ doc, mount, client, spaceId: () => 'presti', now: () => NOW });
+  await view.render();
+  assert.equal(findButton(mount, 'cost-suggest'), null);
+  assert.ok(mount.querySelector('.bo-agent-cost'));
 });
 
 test('without the agents package the screen says so, and writes nothing', async () => {

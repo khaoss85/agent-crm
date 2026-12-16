@@ -25,7 +25,26 @@ export const COMMAND_OFFERS_TTL_MS = 60_000;
 /** The agents read is reused while the menu stays in use. */
 export const COMMAND_AGENTS_TTL_MS = 60_000;
 
-const RECORD_RE = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/;
+const QUESTION_WORDS = new Set(['cosa', 'che', 'come', 'perche', 'quando', 'dove', 'chi', 'quanto', 'quanti', 'quante', 'quanta',
+  'quale', 'quali', 'posso', 'puoi', 'puo', 'devo', 'dovrei', 'riesci', 'sai', 'esiste', 'serve']);
+
+/**
+ * backlog:bb3dbbd37b96 — a sentence that is a question goes to the assistant:
+ * it ends with «?» (two words or more), or it opens with an interrogative
+ * word and has at least three words. «Chiara Rossi» or «come» alone stay a
+ * customer search.
+ * @param {unknown} query
+ */
+export function isQuestionQuery(query) {
+  const text = typeof query === 'string' ? query.trim() : '';
+  if (text === '' || text.startsWith('@')) return false;
+  const words = text.split(/\s+/);
+  if (text.endsWith('?')) return words.length >= 2;
+  if (words.length < 3) return false;
+  return QUESTION_WORDS.has(words[0].normalize('NFD').replace(/[^a-zA-Z]/g, '').toLowerCase());
+}
+
+const RECORD_RE =/^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/;
 const RESOURCE_RE = /^[a-z][a-z0-9-]*$/;
 
 /**
@@ -169,6 +188,8 @@ export function buildCommandRows({ query, pages = [], customers = null, offers =
     rows.push(ask);
     return rows;
   }
+  // A question is asked, not searched: the assistant is the only, first row.
+  if (isQuestionQuery(text)) return [ask];
   const folded = foldText(text);
   /** @type {Array<{ kind: string, group: string, label: string, sub: string, href: string }>} */
   const rows = [];
@@ -312,7 +333,7 @@ export function createCommandMenu({
     let group = '';
     current.forEach((row, index) => {
       if (row.kind === 'ask') {
-        const remote = state.query.trim().length >= COMMAND_MIN_CHARS && !state.query.trim().startsWith('@');
+        const remote = state.query.trim().length >= COMMAND_MIN_CHARS && !state.query.trim().startsWith('@') && !isQuestionQuery(state.query);
         const atQuery = state.query.trim().startsWith('@');
         if (atQuery && state.agentsLoading) {
           list.appendChild(el(doc, 'p', 'bo-cmdk-status', 'Cerco gli agenti…'));
@@ -505,7 +526,7 @@ export function createCommandMenu({
     if (timer !== null) cancel(timer);
     timer = null;
     const query = state.query.trim();
-    const remote = query.length >= COMMAND_MIN_CHARS && !query.startsWith('@');
+    const remote = query.length >= COMMAND_MIN_CHARS && !query.startsWith('@') && !isQuestionQuery(query);
     const atQuery = query.startsWith('@');
     if (remote && typeof search?.customers === 'function') {
       state.customersLoading = true;
@@ -546,7 +567,7 @@ export function createCommandMenu({
     // Enter asks: a read that hangs never locks the AI row away. A «@»
     // query waits only for the agents read, never for customers/offers.
     const atQuery = state.query.trim().startsWith('@');
-    const waiting = atQuery ? state.agentsLoading : (state.customersLoading || state.offersLoading);
+    const waiting = atQuery ? state.agentsLoading : (!isQuestionQuery(state.query) && (state.customersLoading || state.offersLoading));
     if (!state.enterWaited && waiting
       && current.every((row) => row.kind === 'ask')) {
       state.enterWaited = true;

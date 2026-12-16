@@ -464,9 +464,9 @@ export function readStoredSpaces(storage) {
       .map((entry) => ({
         id: entry.id,
         name: entry.name,
-        initials: typeof entry.initials === 'string' && entry.initials !== ''
-          ? entry.initials.slice(0, 2).toUpperCase()
-          : spaceInitialsFor(entry.name),
+        // backlog:44f7bfe8: older mounts cached initials from the first two
+        // letters. Use the same name rule even when the profile omits a space.
+        initials: spaceInitialsFor(entry.name),
       }));
   } catch {
     return [];
@@ -1730,7 +1730,9 @@ export function shellScreenFor(target) {
     case 'work-task': return { id: null, label: 'Attività' };
     case 'marketing': return { id: null, label: 'Proposte' };
     case 'marketing-proposal': return { id: null, label: 'Proposta' };
-    case 'quotes': return { id: null, label: 'Preventivi' };
+    // backlog:cab8e663a7d8: the list highlights the same voice as the single
+    // preventivo (Pipeline), never an empty sidebar.
+    case 'quotes': return { id: 'pipeline', label: 'Preventivi' };
     case 'catalog': return { id: 'impostazioni', label: 'Catalogo prodotti' };
     // backlog:bfc070243427: the quote lives on the offer's board — Pipeline
     // stays highlighted on the preventivo, like on the offer.

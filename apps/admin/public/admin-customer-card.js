@@ -25,6 +25,7 @@ import {
   saveFieldValue,
 } from './admin-custom-fields.js';
 import { readBookingServices } from './admin-calendario.js';
+import { statoTooltip } from './admin-clienti.js';
 
 /**
  * **The customer scheda (BO-F1-06): one customer, three columns.**
@@ -414,6 +415,31 @@ export function offerStageMenu(first, fromQuote, opportunities, pipelines) {
     key: stage, label: offerStateLabel(stage) ?? stage, type: 'core',
   }));
   return voices.length > 0 ? { id, kind: 'core', current, voices } : null;
+}
+
+/**
+ * Backlog 53c61a1caf4f: dentro un menu aperto Freccia giù e Freccia su
+ * scorrono le voci (in ciclo), Home va alla prima, Fine all'ultima, Esc
+ * chiude tornando al pulsante. Un handler per voce: nel DOM vero
+ * l'evento risale comunque al menu, nel fake-dom dei test arriva diretto
+ * alla voce.
+ */
+function attachMenuVoiceKeys(voices, close) {
+  if (!Array.isArray(voices) || voices.length === 0) return;
+  const focusAt = (index) => {
+    const voice = voices[index];
+    if (voice && typeof voice.focus === 'function') voice.focus();
+  };
+  voices.forEach((voice, index) => {
+    voice.addEventListener('keydown', (event) => {
+      const key = event?.key;
+      if (key === 'ArrowDown') { event.preventDefault?.(); focusAt((index + 1) % voices.length); }
+      else if (key === 'ArrowUp') { event.preventDefault?.(); focusAt((index - 1 + voices.length) % voices.length); }
+      else if (key === 'Home') { event.preventDefault?.(); focusAt(0); }
+      else if (key === 'End') { event.preventDefault?.(); focusAt(voices.length - 1); }
+      else if (key === 'Escape') close(true);
+    });
+  });
 }
 
 const PACKAGE_STATUS_LABELS = Object.freeze({ active: 'attivo' });
@@ -1938,7 +1964,9 @@ export function createCustomerCardView(deps) {
     titles.appendChild(el('h1', 'bo-scheda-name', card?.name ?? 'Scheda cliente'));
     const meta = el('div', 'bo-scheda-meta');
     const badge = el('span', 'bo-scheda-badge', statusLabel(card?.status?.value));
-    const badgeReason = statusMicrocopy(card, profile);
+    // 714433c2af86: a Contatto with modules not composed has no microcopy;
+    // fall back to the same plain-Italian reason the list shows.
+    const badgeReason = statusMicrocopy(card, profile) ?? statoTooltip(card?.status?.value);
     if (badgeReason !== null) badge.setAttribute('title', badgeReason);
     meta.appendChild(badge);
     // C3, as the prototype reads it: `<città> · via <canale> · la segue
@@ -2306,7 +2334,7 @@ export function createCustomerCardView(deps) {
     call.setAttribute('data-action', 'call-customer');
     call.setAttribute('title', phone !== null ? `Chiama ${phone}` : 'Chiama: scegli o scrivi il numero');
     call.addEventListener('click', () => {
-      if (phone !== null && numbers.length <= 1) openCallPanel(card, navCtx, phone);
+      if (phone !== null && numbers.length <= 1) openCallPanel(card, navCtx, phone, call);
       else openNumberWindow(card, navCtx, numbers);
     });
     row.appendChild(call);
@@ -2443,7 +2471,7 @@ export function createCustomerCardView(deps) {
     dial.setAttribute('class', 'bo-call-fallback');
     into.appendChild(dial);
   };
-  function openCallPanel(card, navCtx, phone) {
+  function openCallPanel(card, navCtx, phone, opener = null) {
     // Voce 14d999de: the shared scheda window frame — the same dark head
     // (purpose, customer, Riduci, Chiudi) as «Scrivi» and the number window —
     // so the panel reads as /bo and Escape/Chiudi close it. A click outside
@@ -2456,7 +2484,7 @@ export function createCustomerCardView(deps) {
     installCallOutsideCloser(doc);
     const win = openSchedaWindow({
       doc, host: mount, attr: 'data-call', action: 'call',
-      title: 'Chiama dal CRM',
+      title: 'Chiama dal CRM', opener,
       customer: typeof card?.name === 'string' ? card.name : null,
     });
     if (openCallPanelHandle && !openCallPanelHandle.gone()) openCallPanelHandle.shut();
@@ -3654,6 +3682,8 @@ export function createCustomerCardView(deps) {
     });
     offerMenu.appendChild(offerAi);
     offerMenu.appendChild(offerManual);
+    // backlog:53c61a1caf4f: Freccia giù/su, Home e Fine dentro il menu aperto.
+    attachMenuVoiceKeys([offerAi, offerManual], closeOfferMenu);
     offerWrap.appendChild(offer);
     offerWrap.appendChild(offerMenu);
     // The wrap joins the row below, after Appuntamento — the prototype order
@@ -4371,7 +4401,8 @@ export function createCustomerCardView(deps) {
               enriched(box, fresh, reload, null, ctx, null);
             }
             if (before === after) {
-              toast('Non ci sono messaggi da cui estrarre: l\u2019AI parte dai messaggi del cliente.', true);
+              // Backlog 612317ae: an information, not an error (no red).
+              toast('Non ci sono messaggi da cui estrarre: l\u2019AI parte dai messaggi del cliente.');
             } else {
               toast('Dati aggiornati');
             }
@@ -4381,7 +4412,17 @@ export function createCustomerCardView(deps) {
           }
           return undefined;
         }
-        return uiBusy(refresh, 'Estraggo…', async () => {
+        // Backlog 612317ae: one state while the run flies — the paragraph
+        // below reads «Estraggo…», the button keeps its name and the empty
+        // state («Nessun dato arricchito ancora») steps aside.
+        const emptyNodes = [];
+        for (const node of Array.from(box.childNodes ?? [])) {
+          if (node.getAttribute?.('data-enrich-empty') === 'true') {
+            node.setAttribute('hidden', '');
+            emptyNodes.push(node);
+          }
+        }
+        return uiBusy(refresh, 'Aggiorna', async () => {
         busy = true;
         // The paint this click was painted on: landing anywhere else means
         // a repaint detached this box while the run flew.
@@ -4479,6 +4520,7 @@ export function createCustomerCardView(deps) {
             toast(before === after ? 'Nessun dato nuovo' : 'Dati aggiornati');
           }
         } finally {
+          for (const node of emptyNodes) node.removeAttribute?.('hidden');
           release();
         }
         });
@@ -4519,11 +4561,19 @@ export function createCustomerCardView(deps) {
     const pending = Array.isArray(proposals) ? proposals
       : runKey !== null ? enrichmentProposals.get(runKey) ?? [] : [];
     if (items.length === 0 && pending.length === 0) {
-      box.appendChild(el('p', 'bo-muted', 'Nessun dato arricchito ancora'));
+      // Backlog 612317ae: while an extract run flies (a repaint kept its
+      // «Estraggo…») the empty state is not painted beside it.
+      const extractFlying = runKey !== null && enrichmentRuns.get(runKey)?.kind === 'extract';
+      if (extractFlying) return;
+      const emptyLine = el('p', 'bo-muted', 'Nessun dato arricchito ancora');
+      emptyLine.setAttribute('data-enrich-empty', 'true');
+      box.appendChild(emptyLine);
       // Restyle 19/11 (7de82665ac2a): the empty state says what the AI does.
       if (typeof extract === 'function') {
-        box.appendChild(el('p', 'bo-muted bo-scheda-enrich-hint',
-          'Con «Aggiorna» l’AI legge i messaggi di questo cliente e propone nome, ruolo, azienda e telefono, ognuno con la sua fonte.'));
+        const hint = el('p', 'bo-muted bo-scheda-enrich-hint',
+          'Con «Aggiorna» l’AI legge i messaggi di questo cliente e propone nome, ruolo, azienda e telefono, ognuno con la sua fonte.');
+        hint.setAttribute('data-enrich-empty', 'true');
+        box.appendChild(hint);
       }
       return;
     }
@@ -4978,7 +5028,9 @@ export function createCustomerCardView(deps) {
           mark.setAttribute('aria-hidden', 'true');
           row.appendChild(mark);
           const paper = el('div', 'bo-scheda-note-paper');
-          paper.appendChild(el('p', 'bo-scheda-entry-head', item.title));
+          // Backlog 612317ae: the row reads the hour it happened, like notes.
+          const bookedAt = timeParts(item?.occurredAt);
+          paper.appendChild(el('p', 'bo-scheda-entry-head', bookedAt ? `${item.title} · ${bookedAt}` : item.title));
           row.appendChild(paper);
           list.appendChild(row);
           continue;
@@ -4989,7 +5041,8 @@ export function createCustomerCardView(deps) {
           mark.setAttribute('aria-hidden', 'true');
           row.appendChild(mark);
           const paper = el('div', 'bo-scheda-note-paper');
-          paper.appendChild(el('p', 'bo-scheda-entry-head', item.title));
+          const cancelledAt = timeParts(item?.occurredAt);
+          paper.appendChild(el('p', 'bo-scheda-entry-head', cancelledAt ? `${item.title} · ${cancelledAt}` : item.title));
           if (item.reason) paper.appendChild(el('p', 'bo-scheda-note-body', `Motivo: ${item.reason}`));
           row.appendChild(paper);
           list.appendChild(row);
@@ -5213,9 +5266,9 @@ export function createCustomerCardView(deps) {
         // backlog:acd136b3cd5d: «20 di 20» reads as if everything were
         // shown while a page is still hidden — a remainder that fits one
         // page names no counts, only the action.
-        const older = el('button', 'bo-scheda-older', rest <= TIMELINE_PAGE
-          ? 'Mostra precedenti'
-          : `Mostra precedenti · ${TIMELINE_PAGE} di ${rest}`);
+        // backlog:f733f95742a1: the button names how many entries are still
+        // hidden (never «20 di N»), and goes away when none are.
+        const older = el('button', 'bo-scheda-older', `Mostra precedenti (${rest})`);
         older.setAttribute('type', 'button');
         older.setAttribute('data-action', 'timeline-older');
         older.addEventListener('click', () => {
@@ -6102,6 +6155,7 @@ export function createCustomerCardView(deps) {
         confirmVoice = null;
         confirmPanel.box.setAttribute('class', 'card-confirm hidden');
       });
+      const stageVoices = [];
       for (const voiceDef of stageMenu.voices) {
         // backlog:26afd13657c5: the voices read the board's labels — the
         // state pill above and the board columns upper-case them, and so
@@ -6121,7 +6175,10 @@ export function createCustomerCardView(deps) {
           void uiBusy(voice, 'Sposto…', () => move(voiceDef));
         });
         menu.appendChild(voice);
+        stageVoices.push(voice);
       }
+      // backlog:53c61a1caf4f: Freccia giù/su, Home e Fine dentro il menu aperto.
+      attachMenuVoiceKeys(stageVoices, close);
       wrap.appendChild(button);
       wrap.appendChild(menu);
       wrap.appendChild(confirmPanel.box);

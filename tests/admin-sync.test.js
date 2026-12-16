@@ -38,6 +38,7 @@ import {
   syncChannelRows,
   syncChannelTable,
   syncFeedItems,
+  syncFeedEmptyNote,
   syncFixItems,
   syncGrantCards,
   syncIdentityCards,
@@ -1600,4 +1601,18 @@ test('e381c48581fa: with no adapter Stato sync offers Collega only where Connett
     const offered = listed.status === 'da-collegare' || listed.status === 'da-completare';
     assert.equal(collega[entry.channel] !== undefined, offered, `${entry.channel}: one answer on both screens`);
   }
+});
+
+test('empty feed never denies a channel updated today (backlog:f0063dc7b75f)', () => {
+  const now = Date.parse('2026-11-18T22:48:00.000Z');
+  const rows = [
+    { label: 'Email', lastAt: '2026-11-18T22:44:00.000Z' },
+    { label: 'Google Calendar', lastAt: '2026-11-18T22:30:00.000Z' },
+    { label: 'WhatsApp', lastAt: null },
+  ];
+  const note = syncFeedEmptyNote(rows, now);
+  assert.ok(!note.includes('Nessuna attività sincronizzata oggi'));
+  assert.equal(note, 'Nessun evento nel feed. Ultimo aggiornamento: Email 4 min fa.');
+  assert.equal(syncFeedEmptyNote([{ label: 'Email', lastAt: null }], now), 'Nessuna attività sincronizzata oggi.');
+  assert.equal(syncFeedEmptyNote(null, now), 'Nessuna attività sincronizzata oggi.');
 });

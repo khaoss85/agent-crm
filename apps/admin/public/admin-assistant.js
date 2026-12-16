@@ -200,6 +200,21 @@ export function closestSuggestion(screenId, question) {
   return tied ? null : best;
 }
 
+/**
+ * backlog:419166e7ee75: a question that is exactly a supported suggestion
+ * (accents, case and punctuation folded) is that suggestion, not a free one.
+ * @param {string} screenId
+ * @param {unknown} question
+ */
+export function exactSuggestion(screenId, question) {
+  if (typeof question !== 'string') return null;
+  const fold = (text) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[’']/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const wanted = fold(question);
+  if (wanted === '') return null;
+  return suggestionsFor(screenId).find((suggestion) => fold(suggestion.title) === wanted) ?? null;
+}
+
 const CHANNEL_NAMES = Object.freeze({
   phone: 'Telefono', email: 'Email', whatsapp: 'WhatsApp', instagram: 'Instagram', facebook: 'Facebook',
   messenger: 'Messenger', tiktok: 'TikTok', sms: 'SMS', telegram: 'Telegram',
@@ -390,27 +405,55 @@ function conversationLine(row, label) {
 }
 
 /**
+ * Why a module read failed, in one word the answer builders map to a plain
+ * sentence (voce 4b9dbbe5721c): 'denied' when the space reader has no access
+ * (401/403), 'absent' when nothing answers that module here (404), and
+ * 'unreachable' when the request never got an answer (a lost connection or
+ * a waking service). Anything else is 'unknown' — the answer still says
+ * which records it could not read, without guessing why.
+ * @param {unknown} error the rejection from `client.request`
+ */
+function classifyReadError(error) {
+  const record = error !== null && typeof error === 'object' ? /** @type {any} */ (error) : {};
+  const status = typeof record.status === 'number' ? record.status : null;
+  if (status === 401 || status === 403) return 'denied';
+  if (status === 404) return 'absent';
+  if (status === null && (error instanceof TypeError || typeof record.code === 'string')) return 'unreachable';
+  if (status !== null && (status < 200 || status >= 500)) return 'unreachable';
+  return 'unknown';
+}
+
+/**
  * Read one module list best-effort: rows when the module is composed and the
  * read succeeds, null when it is not — an unavailable section names itself
  * instead of failing the whole answer. Every attempt lands in `traceReads`
- * (BO-F4-04) so the answer can show which records it really read.
+ * (BO-F4-04) so the answer can show which records it really read. The
+ * optional `report` object receives the failure `reason` (voce 4b9dbbe5721c)
+ * so the caller can say which records and why, in plain words — the trace
+ * shape never changes.
  * @param {{ request: (path: string) => Promise<any> }} client
  * @param {string} module
  * @param {number} limit
  * @param {Array<TraceRead>} [traceReads]
+ * @param {{ reason?: string }} [report]
  */
-async function readRecords(client, module, limit = SUGGESTION_READ_LIMIT, traceReads) {
+async function readRecords(client, module, limit = SUGGESTION_READ_LIMIT, traceReads, report) {
+  const note = (reason) => {
+    if (report !== null && typeof report === 'object') report.reason = reason;
+  };
   try {
     const body = await client.request(`/api/modules/${module}/records?limit=${limit}`);
     if (!body || !Array.isArray(body.items)) {
       traceRead(traceReads, module, limit, 'invalid', 0);
+      note('invalid');
       return null;
     }
     const rows = body.items.filter((row) => row !== null && typeof row === 'object');
     traceRead(traceReads, module, limit, 'ok', rows.length);
     return rows;
-  } catch {
+  } catch (error) {
     traceRead(traceReads, module, limit, 'missing', 0);
+    note(classifyReadError(error));
     return null;
   }
 }
@@ -1367,6 +1410,27 @@ function fallbackLeadLabel(row) {
 }
 
 /**
+ * Why a lead source stayed unread, in the operator's own words (voce
+ * 4b9dbbe5721c): which records ('i contatti', 'le aziende') and why —
+ * never a module code, a status, or a route. The phrasing follows the
+ * views' own sentences ('non sono attivi', 'permesso', 'riprova tra
+ * poco', admin-agenti.js).
+ * @param {'contact' | 'company'} module
+ * @param {unknown} reason the failure reason collected by `readRecords`
+ */
+function leadUnreadableNote(module, reason) {
+  const what = module === 'contact' ? 'i contatti' : 'le aziende';
+  const notActive = module === 'contact'
+    ? 'I contatti non sono attivi in questo spazio.'
+    : 'Le aziende non sono attive in questo spazio.';
+  if (reason === 'denied') return `Non hai il permesso di vedere ${what} in questo spazio: chiedilo a chi gestisce il team.`;
+  if (reason === 'absent') return notActive;
+  return module === 'contact'
+    ? 'Non riesco a leggere i contatti adesso: riprova tra poco.'
+    : 'Non riesco a leggere le aziende adesso: riprova tra poco.';
+}
+
+/**
  * One lead-day answer: contacts and companies created on one local day,
  * oldest first, named (never UUIDs) and linked to their customer card.
  * @param {{ request: (path: string) => Promise<any> }} client
@@ -1376,15 +1440,17 @@ function fallbackLeadLabel(row) {
  */
 async function answerLeadDay(client, title, day, dayWord) {
   const answer = emptyAnswer('bo04:domanda-libera', title);
+  const contactReport = {};
+  const companyReport = {};
   const [contacts, companies] = await Promise.all([
-    readRecords(client, 'contact', FREE_DATA_READ_LIMIT, answer.trace.reads),
-    readRecords(client, 'company', FREE_DATA_READ_LIMIT, answer.trace.reads),
+    readRecords(client, 'contact', FREE_DATA_READ_LIMIT, answer.trace.reads, contactReport),
+    readRecords(client, 'company', FREE_DATA_READ_LIMIT, answer.trace.reads, companyReport),
   ]);
   const readable = [];
   if (contacts !== null) readable.push(['contact', contacts]);
-  else answer.unavailable.push('Lead: modulo contact non leggibile in questo spazio.');
+  else answer.unavailable.push(leadUnreadableNote('contact', contactReport.reason));
   if (companies !== null) readable.push(['company', companies]);
-  else answer.unavailable.push('Aziende: modulo company non leggibile in questo spazio.');
+  else answer.unavailable.push(leadUnreadableNote('company', companyReport.reason));
   /** @type {Array<{ module: string, id: string, label: string, at: number }>} */
   const entries = [];
   for (const [module, rows] of readable) {
@@ -2064,6 +2130,16 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
     return wrap;
   }
 
+  // Technical read targets shown to the operator in plain Italian.
+  const TRACE_READ_LABELS = {
+    'space-permissions/effective': 'gli interruttori AI di questo spazio',
+    'customer-hub/card': 'la scheda del cliente',
+    'customer-hub/timeline': 'la cronologia del cliente',
+    schema: 'le pipeline dello spazio',
+    opportunities: 'le opportunità',
+    'assistant-ask': 'le righe della risposta',
+  };
+
   /**
    * The execution trace of one answer (BO-F4-04): every read the builders
    * performed (surface, bound, rows) plus every action step the operator
@@ -2082,11 +2158,13 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
     for (const read of trace.reads) {
       if (!read || typeof read.target !== 'string') continue;
       const bound = typeof read.limit === 'number' ? ` (limite ${read.limit})` : '';
+      const name = TRACE_READ_LABELS[read.target] || read.target;
+      const rowWord = read.rows === 1 ? 'riga letta' : 'righe lette';
       const text = read.status === 'ok'
-        ? `${read.target}: ${read.rows} righe lette${bound}`
+        ? `${name}: ${read.rows} ${rowWord}${bound}`
         : read.status === 'invalid'
-          ? `${read.target}: risposta non valida, ignorata`
-          : `${read.target}: non leggibile in questo spazio`;
+          ? `${name}: risposta non valida, ignorata`
+          : `${name}: non leggibile in questo spazio`;
       const item = el(doc, 'li', 'bo-assistant-trace-read', text);
       list.appendChild(item);
     }
@@ -2195,6 +2273,7 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
     render();
     try {
       state.answer = await runSuggestion(client, suggestionId, state.customerCtx, readSpace());
+      state.suggestionAnswer = { answer: state.answer, id: suggestionId };
       pushHistory(state.answer);
     } catch (error) {
       state.error = error instanceof Error ? error.message : 'Suggerimento fallito.';
@@ -2363,8 +2442,9 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
     }
     state.busy = false;
     render();
-    const match = closestSuggestion(state.screenId, typed);
-    state.asked = { text: typed, matched: match ? match.title : null };
+    const exact = exactSuggestion(state.screenId, typed);
+    const match = exact ?? closestSuggestion(state.screenId, typed);
+    state.asked = { text: typed, matched: match ? match.title : null, exact: exact !== null };
     if (match) {
       await runSuggestionById(match.id);
       return;
@@ -2635,7 +2715,7 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
       scroll.appendChild(asked);
       // backlog:1968c3320cd3: the system's reply is its own bubble, never
       // a line inside the person's question.
-      scroll.appendChild(el(doc, 'p', 'bo-assistant-reply', state.asked.matched
+      if (state.asked.exact !== true) scroll.appendChild(el(doc, 'p', 'bo-assistant-reply', state.asked.matched
         ? `Le domande libere non sono ancora attive: rispondo con «${state.asked.matched}».`
         : 'Le domande libere non sono ancora attive: scegli una delle domande qui sotto.'));
     }
@@ -2675,7 +2755,10 @@ export function createAssistantPanel({ doc, mount, client, navigate = () => {}, 
     const list = el(doc, 'div', 'bo-assistant-suggestions');
     list.appendChild(el(doc, 'p', 'bo-assistant-heading', answer ? 'Altre domande' : 'Prova a chiedere'));
     const chips = el(doc, 'div', 'bo-assistant-chips');
+    const justAsked = answer && state.suggestionAnswer && state.suggestionAnswer.answer === state.answer
+      ? state.suggestionAnswer.id : null;
     for (const suggestion of suggestionsFor(state.screenId)) {
+      if (suggestion.id === justAsked) continue;
       const button = el(doc, 'button', 'bo-assistant-suggestion', suggestion.title);
       button.setAttribute('type', 'button');
       button.setAttribute('title', suggestion.detail);
