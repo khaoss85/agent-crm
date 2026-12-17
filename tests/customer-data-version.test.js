@@ -22,9 +22,12 @@ import { CUSTOMER_COLUMNS, CUSTOMER_SORTS } from '../packages/customer-data/src/
 // Version 10 (backlog:e80c6aee42c5): the contact-fit score joined the list
 // surface (punteggio column, fit sort, spaceId-scored reads), with the
 // scorer as the fitScorer composition option (review agent-crm#987 P1).
-test('customer-data is version 10 since the fit score joined the archive/restore/remove surface', () => {
+// Version 11 (backlog:826e377ce5f9): the manual link/unlink of an observed
+// identity joined the surface (link-identity/unlink-identity operations), so
+// the package moves to 11.
+test('customer-data is version 11 since the identity link/unlink joined the surface', () => {
   const pkg = createCustomerDataPackage();
-  assert.equal(pkg.version, 10);
+  assert.equal(pkg.version, 11);
   const policy = pkg.policies.find((entry) => entry.kind === 'customer-match-policy');
   assert.ok(policy, 'the package declares its customer-match-policy');
   assert.equal(policy.definition.version, 2,
