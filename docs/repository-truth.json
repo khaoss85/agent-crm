@@ -1,6 +1,6 @@
 {
   "repositoryTruthContract": 1,
-  "sourceSha": "aef7d3cdd189d498e1999211cd24f10467744df16dd60fe590a6329a085b6e10",
+  "sourceSha": "68633f9e5b23fca15286612278ca84d427611edc35b1a9963473629791cb0e48",
   "environment": {
     "node": "v24.10.0",
     "pg": "resolvable"
@@ -262,7 +262,7 @@
       "value": "package_native",
       "authority": "reference.composition",
       "evidence": [
-        "package:customer-data@10",
+        "package:customer-data@11",
         "packageContract:1",
         "provides:channel-sender@1|customer-channel-origins@1|customer-identity@1|customer-profile@1",
         "resources:13"
@@ -1040,5 +1040,5 @@
       "message": "the machine-code vocabulary is harvested lexically, so a code named only in a source comment counts as declared. Narrowing it to executable identifiers would need a parser per file type and would refuse codes that legitimately live in JSON receipts. RETIRED_CODES closes the case that matters — a code this repository deliberately removed is subtracted wherever it is mentioned"
     }
   ],
-  "fingerprint": "6077f2369f543d769f14ae2fadaf09b654940aa76dc69f2b1bc0ee7ebb871c2e"
+  "fingerprint": "483cbb1e39975aafb5c33245076c6ab0a7e851ef0fbcb69b6653268955ba3d30"
 }
