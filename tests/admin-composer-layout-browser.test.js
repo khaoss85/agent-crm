@@ -5,6 +5,18 @@
  * window header. Measured in a real Chromium: the label shows whole, below
  * the header, and the body opens at the top.
  */
+/**
+ * backlog:4e61f589ae1a — cure of the flaky «at 1512×520» case.
+ * Culprit PR: #880 (commit bf31a38513b0a2faaa03e9853460dc6366c92ecf,
+ * "composer: motivo AI sempre per primo, campo richiesta spento,
+ * «Rispondi su» intera»), the PR that introduced the 1512×520 case.
+ * Bisect proof (the case passes alone, 2/2, on each): f4a38413^, f4a38413,
+ * cd881ec1, d90cf75e — so #1128/#1129 are exonerated and the red in the
+ * full run is flakiness (load, test order, or state left by a previous
+ * test in the same piece, shared viewport/browser).
+ * The cure: a Chromium profile of its own and a wait on the stable layout
+ * instead of on elapsed time.
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
